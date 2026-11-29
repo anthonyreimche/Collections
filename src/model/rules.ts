@@ -4,16 +4,23 @@
 // compatibility with files from newer versions); a known op whose value is
 // malformed or missing compiles to never-match, and never throws.
 
-import type { CatalogPhoto } from "../safelight";
+import type { CatalogPhoto, ExifData } from "../safelight";
 import type { Match, Rule } from "./types.ts";
 
 export type PhotoPredicate = (p: CatalogPhoto) => boolean;
 
+/** What rules read from outside the photo: the clock, and Safelight's reading
+ *  of shutter text (api.library.shutterSeconds). */
+export interface RuleContext {
+  now: number;
+  shutterSeconds: (exif: Pick<ExifData, "shutterSpeed">) => number | null;
+}
+
 /** Compile a rule list. Zero effective rules matches everything (an inert
  *  collection lists all photos rather than none). */
-export function compileRules(rules: Rule[], match: Match, now: number): PhotoPredicate {
+export function compileRules(rules: Rule[], match: Match, ctx: RuleContext): PhotoPredicate {
   const clauses = rules
-    .map((r) => compileRule(r, now))
+    .map((r) => compileRule(r, ctx))
     .filter((c): c is PhotoPredicate => c !== null);
   if (clauses.length === 0) return () => true;
   return match === "all"
@@ -21,7 +28,7 @@ export function compileRules(rules: Rule[], match: Match, now: number): PhotoPre
     : (p) => clauses.some((c) => c(p));
 }
 
-export function compileRule(rule: Rule, now: number): PhotoPredicate | null {
+export function compileRule(rule: Rule, ctx: RuleContext): PhotoPredicate | null {
   const value = rule.value ?? "";
   switch (rule.field) {
     case "rating":
@@ -39,9 +46,9 @@ export function compileRule(rule: Rule, now: number): PhotoPredicate | null {
     case "filetype":
       return filetypeRule(rule.op, value);
     case "captured":
-      return dateRule(rule, now, (p) => p.dateCreated);
+      return dateRule(rule, ctx.now, (p) => p.dateCreated);
     case "imported":
-      return dateRule(rule, now, (p) => p.dateImported);
+      return dateRule(rule, ctx.now, (p) => p.dateImported);
     case "camera":
       return textRule(rule.op, value, cameraText);
     case "lens":
@@ -53,7 +60,7 @@ export function compileRule(rule: Rule, now: number): PhotoPredicate | null {
     case "aperture":
       return numberRule(rule, (p) => p.exif.aperture);
     case "shutter":
-      return shutterRule(rule.op, value);
+      return shutterRule(rule.op, value, ctx.shutterSeconds);
     case "orientation":
       return orientationRule(rule.op, value);
     case "gps":
@@ -66,16 +73,6 @@ export function compileRule(rule: Rule, now: number): PhotoPredicate | null {
 }
 
 // ── parsers ──────────────────────────────────────────────────────────────────
-
-/** "1/250", "0.5", "30", each with an optional trailing "s" → seconds. */
-export function parseShutterSeconds(s: string): number | null {
-  const m = s.trim().match(/^(\d+(?:\.\d+)?)(?:\/(\d+(?:\.\d+)?))?s?$/);
-  if (!m) return null;
-  const num = Number(m[1]);
-  if (m[2] === undefined) return num;
-  const den = Number(m[2]);
-  return den > 0 ? num / den : null;
-}
 
 /** Strict local "YYYY-MM-DD" → ms at that day's 00:00, or null. */
 export function parseDay(s: string): number | null {
@@ -278,13 +275,13 @@ function cameraText(p: CatalogPhoto): string | undefined {
   return s === "" ? undefined : s;
 }
 
-function shutterRule(op: string, value: string): PhotoPredicate | null {
-  const v = parseShutterSeconds(value);
+function shutterRule(op: string, value: string, seconds: RuleContext["shutterSeconds"]): PhotoPredicate | null {
+  const v = seconds({ shutterSpeed: value });
   const test = (cmp: (s: number) => boolean): PhotoPredicate =>
     v === null
       ? never
       : (p) => {
-          const s = p.exif.shutterSpeed !== undefined ? parseShutterSeconds(p.exif.shutterSpeed) : null;
+          const s = seconds(p.exif);
           return s !== null && cmp(s);
         };
   switch (op) {

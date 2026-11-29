@@ -4,10 +4,10 @@
 // user-facing feedback goes through core's notices (api.ui.notify).
 
 import { api } from "./runtime.ts";
-import type { StoreHook } from "./safelight";
+import type { AppStore } from "./safelight";
 import type { AnyCollection, Collection, CollectionsFile, Match, Rule, SmartCollection } from "./model/types.ts";
 import { EMPTY_FILE, sanitizeFile } from "./model/types.ts";
-import { compileRules, type PhotoPredicate } from "./model/rules.ts";
+import { compileRules, type PhotoPredicate, type RuleContext } from "./model/rules.ts";
 import {
   addMembers,
   createCollection,
@@ -47,7 +47,7 @@ export interface CollectionsState {
   confirmDeleteId: string | null;
 }
 
-export let cs!: StoreHook<CollectionsState>;
+export let cs!: AppStore<CollectionsState>;
 
 let persistTimer: ReturnType<typeof setTimeout> | undefined;
 let pruneTimer: ReturnType<typeof setTimeout> | undefined;
@@ -153,8 +153,13 @@ export function liveIdSet(): Set<string> {
   return new Set(api.stores.useCatalogStore.getState().photos.map((p) => p.id));
 }
 
+/** The clock and Safelight's shutter reading, for compiling rules now. */
+export function ruleContext(): RuleContext {
+  return { now: Date.now(), shutterSeconds: (exif) => api.library.shutterSeconds(exif) };
+}
+
 export function smartMatchCount(match: Match, rules: Rule[]): number {
-  const pred = compileRules(rules, match, Date.now());
+  const pred = compileRules(rules, match, ruleContext());
   return api.stores.useCatalogStore.getState().photos.filter(pred).length;
 }
 
@@ -164,7 +169,7 @@ export function smartMatchCount(match: Match, rules: Rule[]): number {
 export function activePredicate(): PhotoPredicate | null {
   const active = byId(cs.getState().activeId);
   if (!active) return null;
-  if (active.kind === "smart") return compileRules(active.rules, active.match, Date.now());
+  if (active.kind === "smart") return compileRules(active.rules, active.match, ruleContext());
   const members = new Set(active.memberIds);
   return (p) => members.has(p.id);
 }

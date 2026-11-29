@@ -17,6 +17,7 @@ import {
   duplicateAction,
   editSmart,
   renameAction,
+  ruleContext,
   setConfirmDelete,
   setEditing,
   setPanelMounted,
@@ -49,12 +50,12 @@ export function CollectionsPanel(): ReactElement {
   const live = React.useMemo(() => new Set(photos.map((p) => p.id)), [photos]);
 
   const counts = React.useMemo(() => {
-    const now = Date.now();
+    const ctx = ruleContext();
     const map = new Map<string, { shown: number; elsewhere: number }>();
     for (const c of cs.getState().collections) {
       map.set(
         c.id,
-        resolveCount(c, live, (sc) => photos.filter(compileRules(sc.rules, sc.match, now)).length),
+        resolveCount(c, live, (sc) => photos.filter(compileRules(sc.rules, sc.match, ctx)).length),
       );
     }
     return map;

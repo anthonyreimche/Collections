@@ -7,7 +7,7 @@ import { api, React, ui } from "../runtime.ts";
 import type { FieldDef, Match, Rule, SmartCollection } from "../model/types.ts";
 import { FIELD_DEFS, fieldDef } from "../model/types.ts";
 import { compileRules } from "../model/rules.ts";
-import { closeDialog, cs, saveSmart } from "../store.ts";
+import { closeDialog, cs, ruleContext, saveSmart } from "../store.ts";
 import { Overlay } from "./Overlay.tsx";
 import { plusIcon } from "./icons.ts";
 
@@ -44,7 +44,7 @@ export function SmartEditor({ collectionId }: { collectionId: string | null }): 
   const t = ui.tokens;
 
   const matchCount = React.useMemo(
-    () => photos.filter(compileRules(rules, match, Date.now())).length,
+    () => photos.filter(compileRules(rules, match, ruleContext())).length,
     [rules, match, photos],
   );
 

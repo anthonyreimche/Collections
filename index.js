@@ -361,12 +361,12 @@ function sanitizeFile(raw) {
 //#region src/model/rules.ts
 /** Compile a rule list. Zero effective rules matches everything (an inert
 *  collection lists all photos rather than none). */
-function compileRules(rules, match, now) {
-	const clauses = rules.map((r) => compileRule(r, now)).filter((c) => c !== null);
+function compileRules(rules, match, ctx) {
+	const clauses = rules.map((r) => compileRule(r, ctx)).filter((c) => c !== null);
 	if (clauses.length === 0) return () => true;
 	return match === "all" ? (p) => clauses.every((c) => c(p)) : (p) => clauses.some((c) => c(p));
 }
-function compileRule(rule, now) {
+function compileRule(rule, ctx) {
 	const value = rule.value ?? "";
 	switch (rule.field) {
 		case "rating": return numberRule(rule, (p) => p.rating);
@@ -376,28 +376,19 @@ function compileRule(rule, now) {
 		case "filename": return textRule(rule.op, value, (p) => p.filename);
 		case "folder": return folderRule(rule.op, value);
 		case "filetype": return filetypeRule(rule.op, value);
-		case "captured": return dateRule(rule, now, (p) => p.dateCreated);
-		case "imported": return dateRule(rule, now, (p) => p.dateImported);
+		case "captured": return dateRule(rule, ctx.now, (p) => p.dateCreated);
+		case "imported": return dateRule(rule, ctx.now, (p) => p.dateImported);
 		case "camera": return textRule(rule.op, value, cameraText);
 		case "lens": return textRule(rule.op, value, (p) => p.exif.lens);
 		case "iso": return numberRule(rule, (p) => p.exif.iso);
 		case "focal": return numberRule(rule, (p) => p.exif.focalLength);
 		case "aperture": return numberRule(rule, (p) => p.exif.aperture);
-		case "shutter": return shutterRule(rule.op, value);
+		case "shutter": return shutterRule(rule.op, value, ctx.shutterSeconds);
 		case "orientation": return orientationRule(rule.op, value);
 		case "gps": return gpsRule(rule.op);
 		case "virtualcopy": return copyRule(rule.op);
 		default: return null;
 	}
-}
-/** "1/250", "0.5", "30", each with an optional trailing "s" → seconds. */
-function parseShutterSeconds(s) {
-	const m = s.trim().match(/^(\d+(?:\.\d+)?)(?:\/(\d+(?:\.\d+)?))?s?$/);
-	if (!m) return null;
-	const num = Number(m[1]);
-	if (m[2] === void 0) return num;
-	const den = Number(m[2]);
-	return den > 0 ? num / den : null;
 }
 /** Strict local "YYYY-MM-DD" → ms at that day's 00:00, or null. */
 function parseDay(s) {
@@ -580,10 +571,10 @@ function cameraText(p) {
 	const s = [p.exif.cameraMake, p.exif.cameraModel].filter(Boolean).join(" ");
 	return s === "" ? void 0 : s;
 }
-function shutterRule(op, value) {
-	const v = parseShutterSeconds(value);
+function shutterRule(op, value, seconds) {
+	const v = seconds({ shutterSpeed: value });
 	const test = (cmp) => v === null ? never : (p) => {
-		const s = p.exif.shutterSpeed !== void 0 ? parseShutterSeconds(p.exif.shutterSpeed) : null;
+		const s = seconds(p.exif);
 		return s !== null && cmp(s);
 	};
 	switch (op) {
@@ -817,11 +808,18 @@ function persistTarget() {
 	}
 }
 const byId = (id) => id === null ? void 0 : cs.getState().collections.find((c) => c.id === id);
+/** The clock and Safelight's shutter reading, for compiling rules now. */
+function ruleContext() {
+	return {
+		now: Date.now(),
+		shutterSeconds: (exif) => api.library.shutterSeconds(exif)
+	};
+}
 /** The grid predicate for the active collection; null when none is active. */
 function activePredicate() {
 	const active = byId(cs.getState().activeId);
 	if (!active) return null;
-	if (active.kind === "smart") return compileRules(active.rules, active.match, Date.now());
+	if (active.kind === "smart") return compileRules(active.rules, active.match, ruleContext());
 	const members = new Set(active.memberIds);
 	return (p) => members.has(p.id);
 }
@@ -1302,7 +1300,7 @@ function SmartEditor({ collectionId }) {
 	const [error, setError] = React.useState(null);
 	const photos = api.stores.useCatalogStore((s) => s.photos);
 	const t = ui.tokens;
-	const matchCount = React.useMemo(() => photos.filter(compileRules(rules, match, Date.now())).length, [
+	const matchCount = React.useMemo(() => photos.filter(compileRules(rules, match, ruleContext())).length, [
 		rules,
 		match,
 		photos
@@ -1490,9 +1488,9 @@ function CollectionsPanel() {
 	}, []);
 	const live = React.useMemo(() => new Set(photos.map((p) => p.id)), [photos]);
 	const counts = React.useMemo(() => {
-		const now = Date.now();
+		const ctx = ruleContext();
 		const map = /* @__PURE__ */ new Map();
-		for (const c of cs.getState().collections) map.set(c.id, resolveCount(c, live, (sc) => photos.filter(compileRules(sc.rules, sc.match, now)).length));
+		for (const c of cs.getState().collections) map.set(c.id, resolveCount(c, live, (sc) => photos.filter(compileRules(sc.rules, sc.match, ctx)).length));
 		return map;
 	}, [
 		revision,

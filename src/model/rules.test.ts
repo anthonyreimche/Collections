@@ -11,10 +11,12 @@ import {
   extensionOf,
   isRawExtension,
   parseDay,
-  parseShutterSeconds,
+  type RuleContext,
 } from "./rules.ts";
+import { shutterSeconds } from "../test-support/shutter-seconds.ts";
 
 const NOW = new Date(2026, 7, 18, 12, 0, 0).getTime(); // local Aug 18 2026 noon
+const CTX: RuleContext = { now: NOW, shutterSeconds };
 const day = (y: number, m: number, d: number, h = 0) => new Date(y, m - 1, d, h).getTime();
 
 function photo(over: Partial<CatalogPhoto> = {}, exif: Partial<CatalogPhoto["exif"]> = {}): CatalogPhoto {
@@ -49,22 +51,12 @@ function photo(over: Partial<CatalogPhoto> = {}, exif: Partial<CatalogPhoto["exi
 }
 
 function matches(rule: Rule, p: CatalogPhoto): boolean {
-  const pred = compileRule(rule, NOW);
+  const pred = compileRule(rule, CTX);
   assert.notEqual(pred, null, `rule should compile: ${JSON.stringify(rule)}`);
   return pred!(p);
 }
 
 // ── parsers ──────────────────────────────────────────────────────────────────
-
-assert.equal(parseShutterSeconds("1/250"), 1 / 250);
-assert.equal(parseShutterSeconds("1/250s"), 1 / 250);
-assert.equal(parseShutterSeconds("0.5"), 0.5);
-assert.equal(parseShutterSeconds("30"), 30);
-assert.equal(parseShutterSeconds("30s"), 30);
-assert.equal(parseShutterSeconds("2.5s"), 2.5);
-assert.equal(parseShutterSeconds(""), null);
-assert.equal(parseShutterSeconds("fast"), null);
-assert.equal(parseShutterSeconds("1/0"), null);
 
 assert.equal(parseDay("2026-08-18"), day(2026, 8, 18));
 assert.equal(parseDay("2026-8-18"), null);
@@ -189,6 +181,20 @@ assert.ok(!matches({ field: "shutter", op: "atleast", value: "1/125" }, photo())
 assert.ok(matches({ field: "shutter", op: "atmost", value: "1/125" }, photo()));
 assert.ok(!matches({ field: "shutter", op: "atmost", value: "junk" }, photo()));
 assert.ok(!matches({ field: "shutter", op: "atmost", value: "1" }, photo({}, { shutterSpeed: undefined })));
+assert.ok(matches({ field: "shutter", op: "atleast", value: "2.5s" }, photo({}, { shutterSpeed: "30s" })));
+
+// The rule's value and each photo's speed are both read through Safelight.
+const asked: (string | undefined)[] = [];
+const reading: RuleContext = {
+  now: NOW,
+  shutterSeconds: (exif) => {
+    asked.push(exif.shutterSpeed);
+    return exif.shutterSpeed === "slow" ? 2 : exif.shutterSpeed === "1/250" ? 1 / 250 : null;
+  },
+};
+const slow = compileRule({ field: "shutter", op: "atleast", value: "slow" }, reading);
+assert.ok(slow && !slow(photo()), "1/250 is faster than the value's 2 s");
+assert.deepEqual(asked, ["slow", "1/250"]);
 
 // ── orientation / gps / virtual copy ─────────────────────────────────────────
 
@@ -205,8 +211,8 @@ assert.ok(!matches({ field: "virtualcopy", op: "is" }, photo()));
 
 // ── unknown fields / ops are inert (null), not failures ──────────────────────
 
-assert.equal(compileRule({ field: "hologram", op: "is", value: "x" }, NOW), null);
-assert.equal(compileRule({ field: "rating", op: "sparkles", value: "3" }, NOW), null);
+assert.equal(compileRule({ field: "hologram", op: "is", value: "x" }, CTX), null);
+assert.equal(compileRule({ field: "rating", op: "sparkles", value: "3" }, CTX), null);
 
 // ── composition ──────────────────────────────────────────────────────────────
 
@@ -214,15 +220,15 @@ const RULES: Rule[] = [
   { field: "rating", op: "atleast", value: "3" },
   { field: "keyword", op: "contains", value: "heron" },
 ];
-const all = compileRules(RULES, "all", NOW);
-const any = compileRules(RULES, "any", NOW);
+const all = compileRules(RULES, "all", CTX);
+const any = compileRules(RULES, "any", CTX);
 assert.ok(all(photo()));
 assert.ok(!all(photo({ rating: 1 })));
 assert.ok(any(photo({ rating: 1 })));
 assert.ok(!any(photo({ rating: 1, keywords: [] })));
 
 // Zero effective rules (empty, or all-unknown) matches everything.
-assert.ok(compileRules([], "all", NOW)(photo()));
-assert.ok(compileRules([{ field: "hologram", op: "is" }], "any", NOW)(photo({ rating: 0, keywords: [] })));
+assert.ok(compileRules([], "all", CTX)(photo()));
+assert.ok(compileRules([{ field: "hologram", op: "is" }], "any", CTX)(photo({ rating: 0, keywords: [] })));
 
 console.log("OK — rules.test.ts");

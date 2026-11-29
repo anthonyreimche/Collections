@@ -31,6 +31,8 @@ A smart collection is a saved query: photos match its rules live, nothing is sto
 
 ## Development
 
+Needs Safelight 3.2.9 (`api.library.shutterSeconds`, which reads each photo's shutter speed for the shutter-speed rule).
+
 ```
 npm install
 npm run build          # bundle → index.js
