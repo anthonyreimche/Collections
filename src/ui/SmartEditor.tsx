@@ -5,11 +5,12 @@
 import type { ReactElement } from "react";
 import { api, React, ui } from "../runtime.ts";
 import type { FieldDef, Match, Rule, SmartCollection } from "../model/types.ts";
-import { FIELD_DEFS, fieldDef } from "../model/types.ts";
+import { FIELD_DEFS, fieldDef, valueHint } from "../model/types.ts";
 import { compileRules } from "../model/rules.ts";
 import { closeDialog, cs, ruleContext, saveSmart } from "../store.ts";
-import { Overlay } from "./Overlay.tsx";
 import { plusIcon } from "./icons.ts";
+import { CLASS } from "./styles.ts";
+import { FooterError } from "./footer-error.ts";
 
 const STARTER_RULE: Rule = { field: "rating", op: "atleast", value: "3" };
 
@@ -55,8 +56,12 @@ export function SmartEditor({ collectionId }: { collectionId: string | null }): 
   }, [vanished]);
   if (vanished) return null;
 
+  const changeRules = (next: Rule[]) => {
+    setRules(next);
+    setError(null);
+  };
   const patchRule = (i: number, next: Rule) => {
-    setRules(rules.map((r, idx) => (idx === i ? next : r)));
+    changeRules(rules.map((r, idx) => (idx === i ? next : r)));
   };
 
   const save = () => {
@@ -65,14 +70,20 @@ export function SmartEditor({ collectionId }: { collectionId: string | null }): 
   };
 
   return (
-    <Overlay
+    <api.components.Dialog
       title={collectionId === null ? "New smart collection" : "Edit smart collection"}
       width={560}
       onClose={closeDialog}
+      onSubmit={save}
+      dismissOnBackdrop={false}
+      className={CLASS.dialog}
       footer={
         <>
-          {error && <span style={{ marginRight: "auto", fontSize: 10, color: t.labelRed }}>{error}</span>}
-          <span style={{ marginRight: error ? 0 : "auto", fontSize: 10, color: t.textMuted }}>
+          {error && <FooterError message={error} />}
+          <span
+            className={error ? undefined : CLASS.footerLead}
+            style={{ alignSelf: "center", color: t.textMuted }}
+          >
             Matches {matchCount} of {photos.length} photos
           </span>
           <ui.Button variant="ghost" size="sm" onClick={closeDialog}>
@@ -110,7 +121,7 @@ export function SmartEditor({ collectionId }: { collectionId: string | null }): 
           key={i}
           rule={rule}
           onChange={(next) => patchRule(i, next)}
-          onRemove={rules.length > 1 ? () => setRules(rules.filter((_, idx) => idx !== i)) : undefined}
+          onRemove={rules.length > 1 ? () => changeRules(rules.filter((_, idx) => idx !== i)) : undefined}
         />
       ))}
 
@@ -118,21 +129,14 @@ export function SmartEditor({ collectionId }: { collectionId: string | null }): 
         <ui.Button
           variant="ghost"
           size="sm"
-          onClick={() => setRules([...rules, { ...STARTER_RULE }])}
+          onClick={() => changeRules([...rules, { ...STARTER_RULE }])}
           title="Add rule"
         >
           <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>{plusIcon(10)} Add rule</span>
         </ui.Button>
       </div>
-    </Overlay>
+    </api.components.Dialog>
   );
-}
-
-function valuePlaceholder(def: FieldDef, op: string): string {
-  if (def.kind === "date") return op === "lastdays" || op === "notlastdays" ? "days" : "YYYY-MM-DD";
-  if (def.field === "shutter") return "e.g. 1/250";
-  if (def.kind === "number") return "value";
-  return "text";
 }
 
 function RuleRow({
@@ -148,10 +152,10 @@ function RuleRow({
   const def = fieldDef(rule.field);
   const opDef = def?.ops.find((o) => o.op === rule.op);
 
-  // A rule from a newer version of this extension: leave it intact but inert.
+  // A rule from a newer version of this extension: kept intact, matching nothing.
   if (!def || !opDef) {
     return (
-      <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 10, color: t.textMuted }}>
+      <div className={CLASS.ruleRow} style={{ color: t.textMuted }}>
         <span style={{ flex: 1 }}>
           Unsupported rule ({rule.field} {rule.op}) — kept, but matches nothing here.
         </span>
@@ -182,72 +186,73 @@ function RuleRow({
     const current = rule[key] ?? "";
     if (def.kind === "enum" && def.options) {
       return (
-        <ui.Select
-          value={current}
-          onChange={(v) => onChange({ ...rule, [key]: v })}
-          options={def.options}
-          ariaLabel={`${def.label} value`}
-        />
+        <div className={CLASS.ruleValue}>
+          <ui.Select
+            value={current}
+            onChange={(v) => onChange({ ...rule, [key]: v })}
+            options={def.options}
+            ariaLabel={`${def.label} value`}
+          />
+        </div>
       );
     }
+    const hint = valueHint(def, rule.op);
     return (
-      <div style={{ width: slot === 2 || opDef.values === 2 ? 90 : 130 }}>
+      <div className={CLASS.ruleValue}>
         <ui.TextInput
           value={current}
           onChange={(v) => onChange({ ...rule, [key]: v })}
-          placeholder={valuePlaceholder(def, rule.op)}
+          placeholder={hint.placeholder}
+          title={hint.title}
+          aria-label={`${def.label} value`}
         />
       </div>
     );
   };
 
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-      <ui.Select
-        value={rule.field}
-        onChange={changeField}
-        options={FIELD_DEFS.map((d) => ({ value: d.field, label: d.label }))}
-        ariaLabel="Rule field"
-      />
-      <ui.Select
-        value={rule.op}
-        onChange={changeOp}
-        options={def.ops.map((o) => ({ value: o.op, label: o.label }))}
-        ariaLabel="Rule operator"
-      />
-      {opDef.values >= 1 && valueSlot(1)}
-      {opDef.values === 2 && (
-        <>
-          <span style={{ fontSize: 10, color: t.textMuted }}>and</span>
-          {valueSlot(2)}
-        </>
-      )}
+    <div className={CLASS.ruleRow}>
+      <div className={CLASS.ruleChoice}>
+        <ui.Select
+          value={rule.field}
+          onChange={changeField}
+          options={FIELD_DEFS.map((d) => ({ value: d.field, label: d.label }))}
+          ariaLabel="Rule field"
+        />
+      </div>
+      <div className={CLASS.ruleOp}>
+        <ui.Select
+          value={rule.op}
+          onChange={changeOp}
+          options={def.ops.map((o) => ({ value: o.op, label: o.label }))}
+          ariaLabel="Rule operator"
+        />
+      </div>
+      <div className={CLASS.ruleValues}>
+        {opDef.values >= 1 && valueSlot(1)}
+        {opDef.values === 2 && (
+          <>
+            <span style={{ color: t.textMuted }}>and</span>
+            {valueSlot(2)}
+          </>
+        )}
+      </div>
       <span style={{ marginLeft: "auto" }}>{onRemove && <RemoveButton onRemove={onRemove} />}</span>
     </div>
   );
 }
 
 function RemoveButton({ onRemove }: { onRemove(): void }): ReactElement {
-  const t = ui.tokens;
-  const [hover, setHover] = React.useState(false);
   return (
-    <button
-      onClick={onRemove}
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
+    <ui.Button
+      variant="ghost"
+      size="sm"
+      className={CLASS.actionDanger}
       title="Remove rule"
       aria-label="Remove rule"
-      style={{
-        background: "transparent",
-        border: "none",
-        padding: "0 4px",
-        cursor: "pointer",
-        color: hover ? t.labelRed : t.textMuted,
-        fontSize: 13,
-        lineHeight: 1,
-      }}
+      onClick={onRemove}
     >
       ×
-    </button>
+    </ui.Button>
   );
 }

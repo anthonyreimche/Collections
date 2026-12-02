@@ -1,7 +1,7 @@
 // Collection shapes, the rule-field vocabulary, and the persisted-file
 // sanitizer. FIELD_DEFS is the single source of truth for both the smart-rule
 // editor (which controls to render) and the predicate compiler (what an op
-// means) — a field/op pair absent here compiles inert instead of breaking the
+// means) — a field/op pair absent here matches nothing instead of breaking the
 // collection, so files written by newer versions still load.
 
 export type Match = "all" | "any";
@@ -137,6 +137,22 @@ export const FIELD_DEFS: FieldDef[] = [
 
 export function fieldDef(field: string): FieldDef | undefined {
   return FIELD_DEFS.find((d) => d.field === field);
+}
+
+/** The placeholder and tooltip of a rule's value field. */
+export function valueHint(def: FieldDef, op: string): { placeholder: string; title?: string } {
+  if (def.kind === "date") {
+    return op === "lastdays" || op === "notlastdays" ? { placeholder: "days" } : { placeholder: "YYYY-MM-DD" };
+  }
+  if (def.field === "shutter") return { placeholder: "e.g. 1/250" };
+  if (def.field === "filetype") {
+    return {
+      placeholder: "jpg, NEF or RAW",
+      title: "A file extension such as jpg or NEF, or RAW for every raw format",
+    };
+  }
+  if (def.kind === "number") return { placeholder: "value" };
+  return { placeholder: "text" };
 }
 
 // ── persisted-file sanitizer ─────────────────────────────────────────────────

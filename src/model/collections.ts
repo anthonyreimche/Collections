@@ -31,14 +31,21 @@ export function createCollection(
 
 export type RenameResult = { ok: true } | { ok: false; reason: string };
 
+/** Why `name` can't be given to a collection (`exceptId`, when renaming one),
+ *  or null when it can. The same rule holds wherever a name is typed. */
+export function nameProblem(list: AnyCollection[], name: string, exceptId?: string): string | null {
+  const clean = name.trim();
+  if (clean === "") return "Name can't be empty";
+  const clash = list.find((c) => c.id !== exceptId && nameKey(c.name) === nameKey(clean));
+  return clash ? `“${clash.name}” already exists` : null;
+}
+
 export function renameCollection(list: AnyCollection[], id: string, name: string): RenameResult {
   const target = list.find((c) => c.id === id);
   if (!target) return { ok: false, reason: "Collection no longer exists" };
-  const clean = name.trim();
-  if (clean === "") return { ok: false, reason: "Name can't be empty" };
-  const clash = list.find((c) => c.id !== id && nameKey(c.name) === nameKey(clean));
-  if (clash) return { ok: false, reason: `"${clash.name}" already exists` };
-  target.name = clean;
+  const problem = nameProblem(list, name, id);
+  if (problem !== null) return { ok: false, reason: problem };
+  target.name = name.trim();
   return { ok: true };
 }
 
@@ -112,6 +119,14 @@ export function resolveCount(
   if (c.kind === "smart") return { shown: smartCount(c), elsewhere: 0 };
   const shown = c.memberIds.filter((id) => liveIds.has(id)).length;
   return { shown, elsewhere: c.memberIds.length - shown };
+}
+
+/** A count as the panel and the chooser show it: a `*` when members live in
+ *  other projects, with the split in the tooltip. */
+export function countLabel(count: ResolvedCount): { text: string; title: string | undefined } {
+  return count.elsewhere > 0
+    ? { text: `${count.shown}*`, title: `${count.shown} here · ${count.elsewhere} in other projects` }
+    : { text: String(count.shown), title: undefined };
 }
 
 /** Alphabetical, case-insensitive, stable; the input is left untouched. */

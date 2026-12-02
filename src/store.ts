@@ -3,15 +3,17 @@
 // subscribe to. DOM-free by design (node tests drive it through a fake API):
 // user-facing feedback goes through core's notices (api.ui.notify).
 
-import { api } from "./runtime.ts";
-import type { AppStore } from "./safelight";
+import type { ComponentType } from "react";
+import { api, React } from "./runtime.ts";
+import type { AppStore, DialogContentProps, SettingsField } from "./safelight";
 import type { AnyCollection, Collection, CollectionsFile, Match, Rule, SmartCollection } from "./model/types.ts";
 import { EMPTY_FILE, sanitizeFile } from "./model/types.ts";
-import { compileRules, type PhotoPredicate, type RuleContext } from "./model/rules.ts";
+import { compileRules, ruleProblem, type PhotoPredicate, type RuleContext } from "./model/rules.ts";
 import {
   addMembers,
   createCollection,
   duplicateCollection,
+  nameProblem,
   removeCollection,
   removeMembers,
   renameCollection,
@@ -28,10 +30,65 @@ const PERSIST_DELAY_MS = 300;
 const PRUNE_DELAY_MS = 100;
 const QUICK_NAME = "Quick Collection";
 
+/** Preferences ▸ Extensions ▸ Collections: what a double-click to rename does
+ *  to the grid. Its first click has already switched the row on or off by
+ *  then, so "restore" puts the grid back (it shows the switch for a moment) and
+ *  "show" leaves the collection shown while it's renamed. */
+export const DOUBLE_CLICK_SETTING: Extract<SettingsField, { type: "select" }> = {
+  key: "doubleClickRename",
+  label: "Double-click to rename",
+  type: "select",
+  default: "restore",
+  options: [
+    { value: "restore", label: "Keep the grid as it was" },
+    { value: "show", label: "Show the collection" },
+  ],
+};
+
+/** Preferences ▸ Extensions ▸ Collections: whether a click on a row switches
+ *  the grid at once, or waits until it can't be the first click of a
+ *  double-click, which would otherwise switch the grid and put it back. */
+export const CLICK_SETTING: Extract<SettingsField, { type: "select" }> = {
+  key: "rowClick",
+  label: "Clicking a collection",
+  type: "select",
+  default: "now",
+  options: [
+    { value: "now", label: "Shows it at once" },
+    { value: "wait", label: "Waits out a double-click first" },
+  ],
+};
+
+/** How long a click waits under "wait": most double-clicks land well inside
+ *  it, and a slower one still puts the grid back as it does at once. */
+export const CLICK_WAIT_MS = 300;
+
+export type ShownIcon = "text" | "accent";
+
+/** Preferences ▸ Extensions ▸ Collections: the shown collection's icon. Some
+ *  themes' accent is a fill colour too dark to read on the selected tint
+ *  (Neutral's is near-black), so by default the icon brightens with the row's
+ *  text. */
+export const ICON_SETTING: Extract<SettingsField, { type: "select" }> = {
+  key: "shownIcon",
+  label: "Shown collection's icon",
+  type: "select",
+  default: "text",
+  options: [
+    { value: "text", label: "Row text colour" },
+    { value: "accent", label: "Accent colour" },
+  ],
+};
+
+const shownIconFrom = (value: unknown): ShownIcon => (value === "accent" ? "accent" : "text");
+
 export type DialogState =
   | { kind: "none" }
-  | { kind: "addTo"; photoIds: string[] }
   | { kind: "smartEdit"; collectionId: string | null };
+
+export interface AddToDialogProps extends DialogContentProps {
+  photoIds: string[];
+}
 
 export interface CollectionsState {
   revision: number;
@@ -44,7 +101,7 @@ export interface CollectionsState {
   dialog: DialogState;
   /** Row in inline-rename mode. */
   editingId: string | null;
-  confirmDeleteId: string | null;
+  shownIcon: ShownIcon;
 }
 
 export let cs!: AppStore<CollectionsState>;
@@ -53,13 +110,23 @@ let persistTimer: ReturnType<typeof setTimeout> | undefined;
 let pruneTimer: ReturnType<typeof setTimeout> | undefined;
 let removedIds = new Set<string>();
 let ownFolderWrite = false;
-let panelMounted = false;
 let disposers: (() => void)[] = [];
-
-
-export function setPanelMounted(mounted: boolean): void {
-  panelMounted = mounted;
+let live = false;
+let pendingClick: { id: string; timer: ReturnType<typeof setTimeout> } | null = null;
+/** The folder the grid showed before a collection took over: clicking the
+ *  shown collection again goes back to it. */
+let folderBeforeCollection: string | null = null;
+interface GridSource {
+  activeId: string | null;
+  folder: string | null;
 }
+/** What the last row click changed, so a double-click (which clicks first)
+ *  can put it back before it renames. */
+let lastToggle: {
+  id: string;
+  before: GridSource & { folderBeforeCollection: string | null };
+  after: GridSource;
+} | null = null;
 
 export function initCollectionsStore(): void {
   const file = sanitizeFile(api.settings.get<unknown>(SETTING_DATA, EMPTY_FILE));
@@ -74,20 +141,24 @@ export function initCollectionsStore(): void {
     showUnrelated: ui.showUnrelated === true,
     dialog: { kind: "none" },
     editingId: null,
-    confirmDeleteId: null,
+    shownIcon: shownIconFrom(api.settings.get<unknown>(ICON_SETTING.key, ICON_SETTING.default)),
   }));
+  live = true;
 
   // Another window edited the data: adopt it, dropping session pointers that
   // no longer resolve. Adoption never re-persists (that would echo forever).
   disposers.push(api.settings.onChange((key, value) => {
     if (key === SETTING_DATA) {
       const next = sanitizeFile(value);
+      const { activeId } = cs.getState();
+      if (activeId !== null && !next.collections.some((c) => c.id === activeId)) dismissCollection();
       cs.setState((s) => ({
         collections: next.collections,
-        activeId: next.collections.some((c) => c.id === s.activeId) ? s.activeId : null,
         targetId: next.collections.some((c) => c.id === s.targetId) ? s.targetId : null,
         revision: s.revision + 1,
       }));
+    } else if (key === ICON_SETTING.key) {
+      cs.setState({ shownIcon: shownIconFrom(value) });
     } else if (key === SETTING_TARGET) {
       const target = typeof value === "string" ? value : null;
       cs.setState((s) => ({
@@ -112,6 +183,8 @@ export function initCollectionsStore(): void {
 export function disposeCollectionsStore(): void {
   for (const dispose of disposers) dispose();
   disposers = [];
+  cancelPendingClick();
+  live = false;
 }
 
 function bump(): void {
@@ -182,24 +255,109 @@ export function activeReads(): readonly [] | undefined {
   return byId(cs.getState().activeId)?.kind === "smart" ? undefined : [];
 }
 
-export function toggleActive(id: string): void {
-  if (cs.getState().activeId === id) {
-    deactivateCollection();
-    return;
-  }
-  if (!byId(id)) return;
-  cs.setState({ activeId: id });
-  // A collection is a source, not a folder refinement: widen to All Photos.
+const sourceNow = (): GridSource => ({
+  activeId: cs.getState().activeId,
+  folder: api.stores.useUIStore.getState().activeFolder,
+});
+
+function writeFolder(path: string | null): void {
   ownFolderWrite = true;
   try {
-    api.stores.useUIStore.getState().setActiveFolder(null);
+    api.stores.useUIStore.getState().setActiveFolder(path);
   } finally {
     ownFolderWrite = false;
   }
 }
 
+export function toggleActive(id: string): void {
+  const before = { ...sourceNow(), folderBeforeCollection };
+  if (before.activeId === id) {
+    dismissCollection();
+  } else {
+    if (!byId(id)) return;
+    if (before.activeId === null) folderBeforeCollection = before.folder;
+    cs.setState({ activeId: id });
+    // A collection is a source, not a folder refinement: widen to All Photos.
+    writeFolder(null);
+  }
+  lastToggle = { id, before, after: sourceNow() };
+}
+
+function cancelPendingClick(): void {
+  if (pendingClick) clearTimeout(pendingClick.timer);
+  pendingClick = null;
+}
+
+/** A row's click. Enter and Space click with no count and switch at once; a
+ *  double-click's second click is left to the double-click. A click still
+ *  waiting is done first, so clicks in quick succession all count. */
+export function clickRow(id: string, detail: number): void {
+  if (detail > 1) return;
+  const waiting = pendingClick;
+  cancelPendingClick();
+  if (waiting) toggleActive(waiting.id);
+  const wait = api.settings.get<string>(CLICK_SETTING.key, CLICK_SETTING.default) === "wait";
+  if (detail === 0 || !wait) {
+    toggleActive(id);
+    return;
+  }
+  pendingClick = {
+    id,
+    timer: setTimeout(() => {
+      pendingClick = null;
+      toggleActive(id);
+    }, CLICK_WAIT_MS),
+  };
+}
+
+/** A row's double-click: put the row into rename and undo what its first click
+ *  switched, unless the grid's source has moved on since. "restore" undoes
+ *  either switch; "show" undoes only the one that hid this collection. A first
+ *  click still waiting never switches, so "show" shows the collection here. */
+export function renameFromDoubleClick(id: string): void {
+  const show = api.settings.get<string>(DOUBLE_CLICK_SETTING.key, DOUBLE_CLICK_SETTING.default) === "show";
+  if (pendingClick?.id === id) {
+    cancelPendingClick();
+    if (show && cs.getState().activeId !== id) toggleActive(id);
+    lastToggle = null;
+    setEditing(id);
+    return;
+  }
+  const toggle = lastToggle;
+  lastToggle = null;
+  const now = sourceNow();
+  const unmoved = toggle?.id === id && toggle.after.activeId === now.activeId && toggle.after.folder === now.folder;
+  if (toggle && unmoved && (!show || toggle.before.activeId === id)) {
+    cs.setState({ activeId: toggle.before.activeId });
+    folderBeforeCollection = toggle.before.folderBeforeCollection;
+    if (toggle.before.folder !== now.folder) writeFolder(toggle.before.folder);
+  }
+  setEditing(id);
+}
+
+/** For the panel's mount effect. Its cleanup tells a close (the panel's ✕, or
+ *  a layout without it) from a remount (moved to another rail, floated) or
+ *  another module's dock taking over: only a close leaves nothing on screen to
+ *  say why the grid is filtered, so only a close puts the grid back. */
+export function panelMounted(): () => void {
+  const module = api.stores.useUIStore.getState().activeModule;
+  return () => {
+    if (!live || api.stores.useUIStore.getState().activeModule !== module) return;
+    if (!api.dock.isPanelOpen(PANEL_ID)) dismissCollection();
+  };
+}
+
+/** Picking a folder: the grid is already on the folder picked. */
 export function deactivateCollection(): void {
   if (cs.getState().activeId !== null) cs.setState({ activeId: null });
+}
+
+/** Every other way out of the shown collection (clicking it again, the grid's
+ *  Clear filters, deleting it) puts the grid back on the folder it left. */
+export function dismissCollection(): void {
+  if (cs.getState().activeId === null) return;
+  cs.setState({ activeId: null });
+  if (folderBeforeCollection !== api.stores.useUIStore.getState().activeFolder) writeFolder(folderBeforeCollection);
 }
 
 // ── collection CRUD ──────────────────────────────────────────────────────────
@@ -231,11 +389,15 @@ export function saveSmart(
   const { collections } = cs.getState();
   const clean = name.trim();
   const cloned = rules.map((r) => ({ ...r }));
+  const ctx = ruleContext();
+  for (const rule of cloned) {
+    const problem = ruleProblem(rule, ctx);
+    if (problem !== null) return { ok: false, reason: problem };
+  }
 
   if (id === null) {
-    if (clean === "") return { ok: false, reason: "Name can't be empty" };
-    const clash = collections.find((c) => c.name.trim().toLowerCase() === clean.toLowerCase());
-    if (clash) return { ok: false, reason: `"${clash.name}" already exists` };
+    const problem = nameProblem(collections, clean);
+    if (problem !== null) return { ok: false, reason: problem };
     collections.push({ id: crypto.randomUUID(), name: clean, kind: "smart", match, rules: cloned });
   } else {
     const target = byId(id);
@@ -251,14 +413,18 @@ export function saveSmart(
   return { ok: true };
 }
 
+/** A refused name is told in a notice that goes by itself: the row is back on
+ *  its old name, so a warning (which stays until dismissed) would outlive it. */
 export function renameAction(id: string, name: string): RenameResult {
+  const before = byId(id)?.name;
   const result = renameCollection(cs.getState().collections, id, name);
   if (result.ok) {
     cs.setState({ editingId: null });
     persist();
     bump();
   } else {
-    api.ui.notify({ message: result.reason, tone: "warning" });
+    const kept = before === undefined ? "" : `, so “${before}” kept its name`;
+    api.ui.notify({ message: `${result.reason}${kept}`, tone: "info" });
   }
   return result;
 }
@@ -273,15 +439,27 @@ export function duplicateAction(id: string): void {
 export function deleteAction(id: string): void {
   const { collections } = cs.getState();
   if (!removeCollection(collections, id)) return;
+  if (cs.getState().activeId === id) dismissCollection();
   cs.setState((s) => ({
-    activeId: s.activeId === id ? null : s.activeId,
     targetId: s.targetId === id ? null : s.targetId,
-    confirmDeleteId: s.confirmDeleteId === id ? null : s.confirmDeleteId,
     editingId: s.editingId === id ? null : s.editingId,
   }));
   if (api.settings.get<string | null>(SETTING_TARGET, null) === id) persistTarget();
   persist();
   bump();
+}
+
+/** Deleting has no undo, so the menu's Delete… asks first. */
+export async function confirmDeleteAction(id: string): Promise<void> {
+  const c = byId(id);
+  if (!c) return;
+  const ok = await api.ui.confirmDialog({
+    title: "Delete collection",
+    message: `Delete “${c.name}”? Its photos stay in the catalogue. This can't be undone.`,
+    confirmLabel: "Delete",
+    variant: "danger",
+  });
+  if (ok) deleteAction(id);
 }
 
 export function setTarget(id: string | null): void {
@@ -296,11 +474,52 @@ export function addPhotosTo(collectionId: string, photoIds: string[]): void {
   const c = byId(collectionId);
   if (c?.kind !== "collection" || photoIds.length === 0) return;
   const added = addMembers(c, photoIds);
-  api.ui.notify(added > 0 ? `Added ${added} to "${c.name}"` : `Already in "${c.name}"`);
+  api.ui.notify(added > 0 ? `Added ${added} to “${c.name}”` : `Already in “${c.name}”`);
   if (added > 0) {
     persist();
     bump();
   }
+}
+
+/** Adding to a collection copies, but the drop effect has to be one the drag
+ *  allows or Chromium never sends the drop: the Library grid's drag allows
+ *  only a move (it moves photos between folders). */
+export function photoDropEffect(allowed: string): DataTransfer["dropEffect"] {
+  switch (allowed) {
+    case "copy":
+    case "copyLink":
+    case "copyMove":
+    case "all":
+    case "uninitialized":
+      return "copy";
+    case "move":
+    case "linkMove":
+      return "move";
+    case "link":
+      return "link";
+    default:
+      return "none";
+  }
+}
+
+/** A row's dragover: takes a photo drag (the caller then prevents the
+ *  default) with an effect the drag allows; false leaves the event alone. */
+export function acceptPhotoDrag(e: { readonly dataTransfer: DataTransfer | null }): boolean {
+  const dt = e.dataTransfer;
+  if (!dt || !api.library.photoDrag.has(e)) return false;
+  const effect = photoDropEffect(dt.effectAllowed);
+  if (effect === "none") return false;
+  dt.dropEffect = effect;
+  return true;
+}
+
+/** Adds the photos a drop carries (core's photo drag) to the collection;
+ *  false when the drop carries none, so the target leaves the event alone. */
+export function dropPhotos(collectionId: string, e: { readonly dataTransfer: DataTransfer | null }): boolean {
+  const ids = api.library.photoDrag.read(e);
+  if (!ids) return false;
+  addPhotosTo(collectionId, ids);
+  return true;
 }
 
 export function removePhotosFrom(collectionId: string, photoIds: string[]): void {
@@ -308,7 +527,7 @@ export function removePhotosFrom(collectionId: string, photoIds: string[]): void
   if (c?.kind !== "collection" || photoIds.length === 0) return;
   const removed = removeMembers(c, photoIds);
   if (removed > 0) {
-    api.ui.notify(`Removed ${removed} from "${c.name}"`);
+    api.ui.notify(`Removed ${removed} from “${c.name}”`);
     persist();
     bump();
   }
@@ -365,10 +584,21 @@ export function flushRemovedPhotos(): void {
 
 // ── dialogue / panel state ─────────────────────────────────────────────────────
 
-export function openAddTo(photoIds: string[]): void {
+/** The grid's Add to collection…: the chooser opens over the window, so the
+ *  panel's state (closed, collapsed, open) is never touched. */
+export function openAddTo(photoIds: string[], Chooser: ComponentType<AddToDialogProps>): void {
   if (photoIds.length === 0) return;
-  cs.setState({ dialog: { kind: "addTo", photoIds } });
-  if (!panelMounted) api.dock.togglePanel(PANEL_ID);
+  const ids = [...photoIds];
+  api.ui.openDialog(({ close }) => React.createElement(Chooser, { photoIds: ids, close }));
+}
+
+/** The chooser's New collection row: a taken name is refused as rename and
+ *  Save refuse it, never quietly suffixed. */
+export function createAndAddTo(name: string, photoIds: string[]): RenameResult {
+  const problem = nameProblem(cs.getState().collections, name);
+  if (problem !== null) return { ok: false, reason: problem };
+  addPhotosTo(createRegular(name.trim()), photoIds);
+  return { ok: true };
 }
 
 export function closeDialog(): void {
@@ -377,10 +607,6 @@ export function closeDialog(): void {
 
 export function setEditing(id: string | null): void {
   cs.setState({ editingId: id });
-}
-
-export function setConfirmDelete(id: string | null): void {
-  cs.setState({ confirmDeleteId: id });
 }
 
 export function toggleShowUnrelated(): void {

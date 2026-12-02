@@ -1,25 +1,31 @@
 // "Add photos to collection" chooser: tri-state membership checkboxes over the
 // regular collections, plus an inline create-and-add row. Toggles apply
-// immediately (the dialogue is a live view, not a form).
+// immediately (the dialogue is a live view, not a form). Mounted over the
+// window by openAddTo, so it never depends on the panel being open.
 
 import type { ReactElement } from "react";
-import { React, ui } from "../runtime.ts";
+import { api, React, ui } from "../runtime.ts";
 import type { Collection } from "../model/types.ts";
-import { sortedCollections } from "../model/collections.ts";
-import { Overlay } from "./Overlay.tsx";
+import { resolveCount, sortedCollections } from "../model/collections.ts";
 import {
   addPhotosTo,
-  closeDialog,
-  createRegular,
+  createAndAddTo,
   cs,
   removePhotosFrom,
+  type AddToDialogProps,
 } from "../store.ts";
+import { CLASS } from "./styles.ts";
+import { CountText } from "./CountText.tsx";
+import { FooterError } from "./footer-error.ts";
 
-export function AddToDialog({ photoIds }: { photoIds: string[] }): ReactElement {
+export function AddToDialog({ photoIds, close }: AddToDialogProps): ReactElement {
   const revision = cs((s) => s.revision);
+  const photos = api.stores.useCatalogStore((s) => s.photos);
   const [newName, setNewName] = React.useState("");
+  const [error, setError] = React.useState<string | null>(null);
   const t = ui.tokens;
 
+  const live = React.useMemo(() => new Set(photos.map((p) => p.id)), [photos]);
   const regulars = React.useMemo(
     () =>
       sortedCollections(cs.getState().collections).filter(
@@ -29,35 +35,43 @@ export function AddToDialog({ photoIds }: { photoIds: string[] }): ReactElement 
   );
 
   const createAndAdd = () => {
-    const name = newName.trim();
-    if (name === "") return;
-    const id = createRegular(name);
-    addPhotosTo(id, photoIds);
-    setNewName("");
+    if (newName.trim() === "") return;
+    const result = createAndAddTo(newName, photoIds);
+    if (result.ok) setNewName("");
+    else setError(result.reason);
   };
 
   return (
-    <Overlay
+    <api.components.Dialog
       title={`Add ${photoIds.length} ${photoIds.length === 1 ? "photo" : "photos"} to collection`}
       width={380}
-      onClose={closeDialog}
+      onClose={close}
+      dismissOnBackdrop={false}
+      className={CLASS.dialog}
       footer={
-        <ui.Button variant="primary" size="sm" onClick={closeDialog}>
-          Done
-        </ui.Button>
+        <>
+          {error && <FooterError message={error} />}
+          <ui.Button variant="primary" size="sm" onClick={close}>
+            Done
+          </ui.Button>
+        </>
       }
     >
       {regulars.length === 0 && (
-        <p style={{ fontSize: 10, color: t.textMuted }}>No collections yet — create one below.</p>
+        <p style={{ color: t.textMuted }}>No collections yet</p>
       )}
       {regulars.map((c) => (
-        <CheckRow key={c.id} c={c} photoIds={photoIds} />
+        <CheckRow key={c.id} c={c} photoIds={photoIds} live={live} />
       ))}
       <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 4 }}>
         <ui.TextInput
           value={newName}
-          onChange={setNewName}
+          onChange={(v) => {
+            setNewName(v);
+            setError(null);
+          }}
           placeholder="New collection…"
+          aria-label="New collection name"
           onKeyDown={(e) => {
             if (e.key === "Enter") createAndAdd();
           }}
@@ -66,53 +80,38 @@ export function AddToDialog({ photoIds }: { photoIds: string[] }): ReactElement 
           Create
         </ui.Button>
       </div>
-    </Overlay>
+    </api.components.Dialog>
   );
 }
 
-function CheckRow({ c, photoIds }: { c: Collection; photoIds: string[] }): ReactElement {
-  const t = ui.tokens;
-  const [hover, setHover] = React.useState(false);
+function CheckRow({
+  c,
+  photoIds,
+  live,
+}: {
+  c: Collection;
+  photoIds: string[];
+  live: ReadonlySet<string>;
+}): ReactElement {
   const members = new Set(c.memberIds);
   const inCount = photoIds.filter((id) => members.has(id)).length;
-  const checked = inCount === photoIds.length && photoIds.length > 0;
-  const indeterminate = inCount > 0 && !checked;
-
-  const boxRef = React.useRef<HTMLInputElement>(null);
-  React.useEffect(() => {
-    if (boxRef.current) boxRef.current.indeterminate = indeterminate;
-  }, [indeterminate]);
-
-  const toggle = () => {
-    if (checked) removePhotosFrom(c.id, photoIds);
-    else addPhotosTo(c.id, photoIds);
-  };
+  const checked = inCount === 0 ? false : inCount === photoIds.length ? true : "mixed";
 
   return (
-    <label
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 8,
-        padding: "4px 6px",
-        borderRadius: 4,
-        cursor: "pointer",
-        background: hover ? t.surface2 : "transparent",
-      }}
-    >
-      <input
-        ref={boxRef}
-        type="checkbox"
-        checked={checked}
-        onChange={toggle}
-        style={{ accentColor: t.accent, margin: 0 }}
-      />
-      <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-        {c.name}
-      </span>
-      <span style={{ fontSize: 10, color: t.textMuted }}>{c.memberIds.length}</span>
-    </label>
+    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <ui.Checkbox
+          checked={checked}
+          onChange={(next) => (next ? addPhotosTo(c.id, photoIds) : removePhotosFrom(c.id, photoIds))}
+          ariaLabel={c.name}
+          label={
+            <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {c.name}
+            </span>
+          }
+        />
+      </div>
+      <CountText count={resolveCount(c, live, () => 0)} />
+    </div>
   );
 }

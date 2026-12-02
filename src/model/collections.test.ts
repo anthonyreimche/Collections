@@ -5,9 +5,11 @@ import assert from "node:assert";
 import type { AnyCollection, Collection, SmartCollection } from "./types.ts";
 import {
   addMembers,
+  countLabel,
   createCollection,
   duplicateCollection,
   isRelevant,
+  nameProblem,
   removeCollection,
   removeMembers,
   renameCollection,
@@ -50,7 +52,7 @@ const smart = (id: string, name: string): SmartCollection => ({
   const list: AnyCollection[] = [regular("a", "Trip"), regular("b", "Keepers")];
   assert.deepEqual(renameCollection(list, "a", "Best"), { ok: true });
   assert.equal(list[0].name, "Best");
-  assert.equal(renameCollection(list, "a", "keepers").ok, false);
+  assert.deepEqual(renameCollection(list, "a", "keepers"), { ok: false, reason: "“Keepers” already exists" });
   assert.equal(list[0].name, "Best", "collision leaves the name unchanged");
   assert.deepEqual(renameCollection(list, "a", "BEST"), { ok: true }, "case change of itself is fine");
   assert.equal(list[0].name, "BEST");
@@ -117,6 +119,22 @@ const smart = (id: string, name: string): SmartCollection => ({
   assert.deepEqual(resolveCount(regular("b", "E"), live, () => 99), { shown: 0, elsewhere: 0 });
   assert.deepEqual(resolveCount(smart("s", "K"), live, (c) => c.rules.length * 7), { shown: 7, elsewhere: 0 });
 }
+
+// ── nameProblem: one naming rule for create, rename and Save ─────────────────
+
+{
+  const list: AnyCollection[] = [regular("a", "Favourites"), smart("b", "Keepers")];
+  assert.equal(nameProblem(list, "Trip"), null);
+  assert.equal(nameProblem(list, "  favourites "), "“Favourites” already exists");
+  assert.equal(nameProblem(list, "KEEPERS"), "“Keepers” already exists", "smart names count too");
+  assert.equal(nameProblem(list, "   "), "Name can't be empty");
+  assert.equal(nameProblem(list, "Favourites", "a"), null, "a collection never clashes with itself");
+}
+
+// ── countLabel: the panel and the chooser show the same count ───────────────
+
+assert.deepEqual(countLabel({ shown: 4, elsewhere: 0 }), { text: "4", title: undefined });
+assert.deepEqual(countLabel({ shown: 1, elsewhere: 3 }), { text: "1*", title: "1 here · 3 in other projects" });
 
 // ── sortedCollections ────────────────────────────────────────────────────────
 

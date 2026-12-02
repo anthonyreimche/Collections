@@ -291,6 +291,17 @@ const FIELD_DEFS = [
 function fieldDef(field) {
 	return FIELD_DEFS.find((d) => d.field === field);
 }
+/** The placeholder and tooltip of a rule's value field. */
+function valueHint(def, op) {
+	if (def.kind === "date") return op === "lastdays" || op === "notlastdays" ? { placeholder: "days" } : { placeholder: "YYYY-MM-DD" };
+	if (def.field === "shutter") return { placeholder: "e.g. 1/250" };
+	if (def.field === "filetype") return {
+		placeholder: "jpg, NEF or RAW",
+		title: "A file extension such as jpg or NEF, or RAW for every raw format"
+	};
+	if (def.kind === "number") return { placeholder: "value" };
+	return { placeholder: "text" };
+}
 function isRecord(v) {
 	return typeof v === "object" && v !== null && !Array.isArray(v);
 }
@@ -359,10 +370,9 @@ function sanitizeFile(raw) {
 }
 //#endregion
 //#region src/model/rules.ts
-/** Compile a rule list. Zero effective rules matches everything (an inert
-*  collection lists all photos rather than none). */
+/** Compile a rule list. An empty list matches everything. */
 function compileRules(rules, match, ctx) {
-	const clauses = rules.map((r) => compileRule(r, ctx)).filter((c) => c !== null);
+	const clauses = rules.map((r) => compileRule(r, ctx) ?? never);
 	if (clauses.length === 0) return () => true;
 	return match === "all" ? (p) => clauses.every((c) => c(p)) : (p) => clauses.some((c) => c(p));
 }
@@ -389,6 +399,31 @@ function compileRule(rule, ctx) {
 		case "virtualcopy": return copyRule(rule.op);
 		default: return null;
 	}
+}
+/** Why a known rule matches nothing because of its values, or null. The editor
+*  refuses to save such a rule; a rule from a newer version is left alone. */
+function ruleProblem(rule, ctx) {
+	const def = fieldDef(rule.field);
+	const opDef = def?.ops.find((o) => o.op === rule.op);
+	if (!def || !opDef) return null;
+	const slots = [rule.value ?? "", rule.value2 ?? ""].slice(0, opDef.values);
+	for (const v of slots) {
+		if (v.trim() === "" && def.field !== "folder") return `${def.label} needs a value`;
+		const expected = unreadable(def, rule.op, v, ctx);
+		if (expected !== null) return `${def.label}: “${v.trim()}” isn't ${expected}`;
+	}
+	if (compileRule(rule, ctx) === never) return `${def.label}: the first value is above the second`;
+	return null;
+}
+/** What a value slot should hold, when its text isn't that. */
+function unreadable(def, op, v, ctx) {
+	const { field, kind } = def;
+	if (field === "shutter") return ctx.shutterSeconds({ shutterSpeed: v }) === null ? "a shutter speed" : null;
+	if (kind === "number") return Number.isNaN(Number(v)) ? "a number" : null;
+	if (kind === "date" && (op === "lastdays" || op === "notlastdays")) return Number.isFinite(Number(v)) ? null : "a number of days";
+	if (kind === "date") return parseDay(v) === null ? "a date (YYYY-MM-DD)" : null;
+	if (kind === "enum") return def.options?.some((o) => o.value === v) ? null : "one of the choices";
+	return null;
 }
 /** Strict local "YYYY-MM-DD" → ms at that day's 00:00, or null. */
 function parseDay(s) {
@@ -635,23 +670,26 @@ function createCollection(list, kind, baseName, id) {
 		rules: []
 	};
 }
+/** Why `name` can't be given to a collection (`exceptId`, when renaming one),
+*  or null when it can. The same rule holds wherever a name is typed. */
+function nameProblem(list, name, exceptId) {
+	const clean = name.trim();
+	if (clean === "") return "Name can't be empty";
+	const clash = list.find((c) => c.id !== exceptId && nameKey(c.name) === nameKey(clean));
+	return clash ? `“${clash.name}” already exists` : null;
+}
 function renameCollection(list, id, name) {
 	const target = list.find((c) => c.id === id);
 	if (!target) return {
 		ok: false,
 		reason: "Collection no longer exists"
 	};
-	const clean = name.trim();
-	if (clean === "") return {
+	const problem = nameProblem(list, name, id);
+	if (problem !== null) return {
 		ok: false,
-		reason: "Name can't be empty"
+		reason: problem
 	};
-	const clash = list.find((c) => c.id !== id && nameKey(c.name) === nameKey(clean));
-	if (clash) return {
-		ok: false,
-		reason: `"${clash.name}" already exists`
-	};
-	target.name = clean;
+	target.name = name.trim();
 	return { ok: true };
 }
 /** Deep-copy a collection under a fresh unique name and append it. */
@@ -717,6 +755,17 @@ function resolveCount(c, liveIds, smartCount) {
 		elsewhere: c.memberIds.length - shown
 	};
 }
+/** A count as the panel and the chooser show it: a `*` when members live in
+*  other projects, with the split in the tooltip. */
+function countLabel(count) {
+	return count.elsewhere > 0 ? {
+		text: `${count.shown}*`,
+		title: `${count.shown} here · ${count.elsewhere} in other projects`
+	} : {
+		text: String(count.shown),
+		title: void 0
+	};
+}
 /** Alphabetical, case-insensitive, stable; the input is left untouched. */
 function sortedCollections(list) {
 	return [...list].sort((a, b) => a.name.localeCompare(b.name, void 0, { sensitivity: "base" }));
@@ -730,16 +779,71 @@ const SETTING_UI = "ui";
 const PERSIST_DELAY_MS = 300;
 const PRUNE_DELAY_MS = 100;
 const QUICK_NAME = "Quick Collection";
+/** Preferences ▸ Extensions ▸ Collections: what a double-click to rename does
+*  to the grid. Its first click has already switched the row on or off by
+*  then, so "restore" puts the grid back (it shows the switch for a moment) and
+*  "show" leaves the collection shown while it's renamed. */
+const DOUBLE_CLICK_SETTING = {
+	key: "doubleClickRename",
+	label: "Double-click to rename",
+	type: "select",
+	default: "restore",
+	options: [{
+		value: "restore",
+		label: "Keep the grid as it was"
+	}, {
+		value: "show",
+		label: "Show the collection"
+	}]
+};
+/** Preferences ▸ Extensions ▸ Collections: whether a click on a row switches
+*  the grid at once, or waits until it can't be the first click of a
+*  double-click, which would otherwise switch the grid and put it back. */
+const CLICK_SETTING = {
+	key: "rowClick",
+	label: "Clicking a collection",
+	type: "select",
+	default: "now",
+	options: [{
+		value: "now",
+		label: "Shows it at once"
+	}, {
+		value: "wait",
+		label: "Waits out a double-click first"
+	}]
+};
+/** Preferences ▸ Extensions ▸ Collections: the shown collection's icon. Some
+*  themes' accent is a fill colour too dark to read on the selected tint
+*  (Neutral's is near-black), so by default the icon brightens with the row's
+*  text. */
+const ICON_SETTING = {
+	key: "shownIcon",
+	label: "Shown collection's icon",
+	type: "select",
+	default: "text",
+	options: [{
+		value: "text",
+		label: "Row text colour"
+	}, {
+		value: "accent",
+		label: "Accent colour"
+	}]
+};
+const shownIconFrom = (value) => value === "accent" ? "accent" : "text";
 let cs;
 let persistTimer;
 let pruneTimer;
 let removedIds = /* @__PURE__ */ new Set();
 let ownFolderWrite = false;
-let panelMounted = false;
 let disposers = [];
-function setPanelMounted(mounted) {
-	panelMounted = mounted;
-}
+let live = false;
+let pendingClick = null;
+/** The folder the grid showed before a collection took over: clicking the
+*  shown collection again goes back to it. */
+let folderBeforeCollection = null;
+/** What the last row click changed, so a double-click (which clicks first)
+*  can put it back before it renames. */
+let lastToggle = null;
 function initCollectionsStore() {
 	const file = sanitizeFile(api.settings.get(SETTING_DATA, EMPTY_FILE));
 	const storedTarget = api.settings.get(SETTING_TARGET, null);
@@ -752,18 +856,21 @@ function initCollectionsStore() {
 		showUnrelated: ui.showUnrelated === true,
 		dialog: { kind: "none" },
 		editingId: null,
-		confirmDeleteId: null
+		shownIcon: shownIconFrom(api.settings.get(ICON_SETTING.key, ICON_SETTING.default))
 	}));
+	live = true;
 	disposers.push(api.settings.onChange((key, value) => {
 		if (key === SETTING_DATA) {
 			const next = sanitizeFile(value);
+			const { activeId } = cs.getState();
+			if (activeId !== null && !next.collections.some((c) => c.id === activeId)) dismissCollection();
 			cs.setState((s) => ({
 				collections: next.collections,
-				activeId: next.collections.some((c) => c.id === s.activeId) ? s.activeId : null,
 				targetId: next.collections.some((c) => c.id === s.targetId) ? s.targetId : null,
 				revision: s.revision + 1
 			}));
-		} else if (key === SETTING_TARGET) {
+		} else if (key === ICON_SETTING.key) cs.setState({ shownIcon: shownIconFrom(value) });
+		else if (key === SETTING_TARGET) {
 			const target = typeof value === "string" ? value : null;
 			cs.setState((s) => ({ targetId: s.collections.some((c) => c.id === target) ? target : null }));
 		}
@@ -777,6 +884,8 @@ function initCollectionsStore() {
 function disposeCollectionsStore() {
 	for (const dispose of disposers) dispose();
 	disposers = [];
+	cancelPendingClick();
+	live = false;
 }
 function bump() {
 	cs.setState((s) => ({ revision: s.revision + 1 }));
@@ -830,22 +939,106 @@ function activePredicate() {
 function activeReads() {
 	return byId(cs.getState().activeId)?.kind === "smart" ? void 0 : [];
 }
-function toggleActive(id) {
-	if (cs.getState().activeId === id) {
-		deactivateCollection();
-		return;
-	}
-	if (!byId(id)) return;
-	cs.setState({ activeId: id });
+const sourceNow = () => ({
+	activeId: cs.getState().activeId,
+	folder: api.stores.useUIStore.getState().activeFolder
+});
+function writeFolder(path) {
 	ownFolderWrite = true;
 	try {
-		api.stores.useUIStore.getState().setActiveFolder(null);
+		api.stores.useUIStore.getState().setActiveFolder(path);
 	} finally {
 		ownFolderWrite = false;
 	}
 }
+function toggleActive(id) {
+	const before = {
+		...sourceNow(),
+		folderBeforeCollection
+	};
+	if (before.activeId === id) dismissCollection();
+	else {
+		if (!byId(id)) return;
+		if (before.activeId === null) folderBeforeCollection = before.folder;
+		cs.setState({ activeId: id });
+		writeFolder(null);
+	}
+	lastToggle = {
+		id,
+		before,
+		after: sourceNow()
+	};
+}
+function cancelPendingClick() {
+	if (pendingClick) clearTimeout(pendingClick.timer);
+	pendingClick = null;
+}
+/** A row's click. Enter and Space click with no count and switch at once; a
+*  double-click's second click is left to the double-click. A click still
+*  waiting is done first, so clicks in quick succession all count. */
+function clickRow(id, detail) {
+	if (detail > 1) return;
+	const waiting = pendingClick;
+	cancelPendingClick();
+	if (waiting) toggleActive(waiting.id);
+	const wait = api.settings.get(CLICK_SETTING.key, CLICK_SETTING.default) === "wait";
+	if (detail === 0 || !wait) {
+		toggleActive(id);
+		return;
+	}
+	pendingClick = {
+		id,
+		timer: setTimeout(() => {
+			pendingClick = null;
+			toggleActive(id);
+		}, 300)
+	};
+}
+/** A row's double-click: put the row into rename and undo what its first click
+*  switched, unless the grid's source has moved on since. "restore" undoes
+*  either switch; "show" undoes only the one that hid this collection. A first
+*  click still waiting never switches, so "show" shows the collection here. */
+function renameFromDoubleClick(id) {
+	const show = api.settings.get(DOUBLE_CLICK_SETTING.key, DOUBLE_CLICK_SETTING.default) === "show";
+	if (pendingClick?.id === id) {
+		cancelPendingClick();
+		if (show && cs.getState().activeId !== id) toggleActive(id);
+		lastToggle = null;
+		setEditing(id);
+		return;
+	}
+	const toggle = lastToggle;
+	lastToggle = null;
+	const now = sourceNow();
+	const unmoved = toggle?.id === id && toggle.after.activeId === now.activeId && toggle.after.folder === now.folder;
+	if (toggle && unmoved && (!show || toggle.before.activeId === id)) {
+		cs.setState({ activeId: toggle.before.activeId });
+		folderBeforeCollection = toggle.before.folderBeforeCollection;
+		if (toggle.before.folder !== now.folder) writeFolder(toggle.before.folder);
+	}
+	setEditing(id);
+}
+/** For the panel's mount effect. Its cleanup tells a close (the panel's ✕, or
+*  a layout without it) from a remount (moved to another rail, floated) or
+*  another module's dock taking over: only a close leaves nothing on screen to
+*  say why the grid is filtered, so only a close puts the grid back. */
+function panelMounted() {
+	const module = api.stores.useUIStore.getState().activeModule;
+	return () => {
+		if (!live || api.stores.useUIStore.getState().activeModule !== module) return;
+		if (!api.dock.isPanelOpen("com.safelight.collections.panel")) dismissCollection();
+	};
+}
+/** Picking a folder: the grid is already on the folder picked. */
 function deactivateCollection() {
 	if (cs.getState().activeId !== null) cs.setState({ activeId: null });
+}
+/** Every other way out of the shown collection (clicking it again, the grid's
+*  Clear filters, deleting it) puts the grid back on the folder it left. */
+function dismissCollection() {
+	if (cs.getState().activeId === null) return;
+	cs.setState({ activeId: null });
+	if (folderBeforeCollection !== api.stores.useUIStore.getState().activeFolder) writeFolder(folderBeforeCollection);
 }
 function createRegular(name) {
 	const { collections } = cs.getState();
@@ -872,15 +1065,19 @@ function saveSmart(id, name, match, rules) {
 	const { collections } = cs.getState();
 	const clean = name.trim();
 	const cloned = rules.map((r) => ({ ...r }));
-	if (id === null) {
-		if (clean === "") return {
+	const ctx = ruleContext();
+	for (const rule of cloned) {
+		const problem = ruleProblem(rule, ctx);
+		if (problem !== null) return {
 			ok: false,
-			reason: "Name can't be empty"
+			reason: problem
 		};
-		const clash = collections.find((c) => c.name.trim().toLowerCase() === clean.toLowerCase());
-		if (clash) return {
+	}
+	if (id === null) {
+		const problem = nameProblem(collections, clean);
+		if (problem !== null) return {
 			ok: false,
-			reason: `"${clash.name}" already exists`
+			reason: problem
 		};
 		collections.push({
 			id: crypto.randomUUID(),
@@ -905,16 +1102,22 @@ function saveSmart(id, name, match, rules) {
 	bump();
 	return { ok: true };
 }
+/** A refused name is told in a notice that goes by itself: the row is back on
+*  its old name, so a warning (which stays until dismissed) would outlive it. */
 function renameAction(id, name) {
+	const before = byId(id)?.name;
 	const result = renameCollection(cs.getState().collections, id, name);
 	if (result.ok) {
 		cs.setState({ editingId: null });
 		persist();
 		bump();
-	} else api.ui.notify({
-		message: result.reason,
-		tone: "warning"
-	});
+	} else {
+		const kept = before === void 0 ? "" : `, so “${before}” kept its name`;
+		api.ui.notify({
+			message: `${result.reason}${kept}`,
+			tone: "info"
+		});
+	}
 	return result;
 }
 function duplicateAction(id) {
@@ -926,15 +1129,25 @@ function duplicateAction(id) {
 function deleteAction(id) {
 	const { collections } = cs.getState();
 	if (!removeCollection(collections, id)) return;
+	if (cs.getState().activeId === id) dismissCollection();
 	cs.setState((s) => ({
-		activeId: s.activeId === id ? null : s.activeId,
 		targetId: s.targetId === id ? null : s.targetId,
-		confirmDeleteId: s.confirmDeleteId === id ? null : s.confirmDeleteId,
 		editingId: s.editingId === id ? null : s.editingId
 	}));
 	if (api.settings.get(SETTING_TARGET, null) === id) persistTarget();
 	persist();
 	bump();
+}
+/** Deleting has no undo, so the menu's Delete… asks first. */
+async function confirmDeleteAction(id) {
+	const c = byId(id);
+	if (!c) return;
+	if (await api.ui.confirmDialog({
+		title: "Delete collection",
+		message: `Delete “${c.name}”? Its photos stay in the catalogue. This can't be undone.`,
+		confirmLabel: "Delete",
+		variant: "danger"
+	})) deleteAction(id);
 }
 function setTarget(id) {
 	if (id !== null && byId(id)?.kind !== "collection") return;
@@ -945,18 +1158,52 @@ function addPhotosTo(collectionId, photoIds) {
 	const c = byId(collectionId);
 	if (c?.kind !== "collection" || photoIds.length === 0) return;
 	const added = addMembers(c, photoIds);
-	api.ui.notify(added > 0 ? `Added ${added} to "${c.name}"` : `Already in "${c.name}"`);
+	api.ui.notify(added > 0 ? `Added ${added} to “${c.name}”` : `Already in “${c.name}”`);
 	if (added > 0) {
 		persist();
 		bump();
 	}
+}
+/** Adding to a collection copies, but the drop effect has to be one the drag
+*  allows or Chromium never sends the drop: the Library grid's drag allows
+*  only a move (it moves photos between folders). */
+function photoDropEffect(allowed) {
+	switch (allowed) {
+		case "copy":
+		case "copyLink":
+		case "copyMove":
+		case "all":
+		case "uninitialized": return "copy";
+		case "move":
+		case "linkMove": return "move";
+		case "link": return "link";
+		default: return "none";
+	}
+}
+/** A row's dragover: takes a photo drag (the caller then prevents the
+*  default) with an effect the drag allows; false leaves the event alone. */
+function acceptPhotoDrag(e) {
+	const dt = e.dataTransfer;
+	if (!dt || !api.library.photoDrag.has(e)) return false;
+	const effect = photoDropEffect(dt.effectAllowed);
+	if (effect === "none") return false;
+	dt.dropEffect = effect;
+	return true;
+}
+/** Adds the photos a drop carries (core's photo drag) to the collection;
+*  false when the drop carries none, so the target leaves the event alone. */
+function dropPhotos(collectionId, e) {
+	const ids = api.library.photoDrag.read(e);
+	if (!ids) return false;
+	addPhotosTo(collectionId, ids);
+	return true;
 }
 function removePhotosFrom(collectionId, photoIds) {
 	const c = byId(collectionId);
 	if (c?.kind !== "collection" || photoIds.length === 0) return;
 	const removed = removeMembers(c, photoIds);
 	if (removed > 0) {
-		api.ui.notify(`Removed ${removed} from "${c.name}"`);
+		api.ui.notify(`Removed ${removed} from “${c.name}”`);
 		persist();
 		bump();
 	}
@@ -1002,22 +1249,32 @@ function flushRemovedPhotos() {
 		bump();
 	}
 }
-function openAddTo(photoIds) {
+/** The grid's Add to collection…: the chooser opens over the window, so the
+*  panel's state (closed, collapsed, open) is never touched. */
+function openAddTo(photoIds, Chooser) {
 	if (photoIds.length === 0) return;
-	cs.setState({ dialog: {
-		kind: "addTo",
-		photoIds
-	} });
-	if (!panelMounted) api.dock.togglePanel(PANEL_ID);
+	const ids = [...photoIds];
+	api.ui.openDialog(({ close }) => React.createElement(Chooser, {
+		photoIds: ids,
+		close
+	}));
+}
+/** The chooser's New collection row: a taken name is refused as rename and
+*  Save refuse it, never quietly suffixed. */
+function createAndAddTo(name, photoIds) {
+	const problem = nameProblem(cs.getState().collections, name);
+	if (problem !== null) return {
+		ok: false,
+		reason: problem
+	};
+	addPhotosTo(createRegular(name.trim()), photoIds);
+	return { ok: true };
 }
 function closeDialog() {
 	cs.setState({ dialog: { kind: "none" } });
 }
 function setEditing(id) {
 	cs.setState({ editingId: id });
-}
-function setConfirmDelete(id) {
-	cs.setState({ confirmDeleteId: id });
 }
 function toggleShowUnrelated() {
 	const next = !cs.getState().showUnrelated;
@@ -1027,6 +1284,146 @@ function toggleShowUnrelated() {
 	} catch (err) {
 		console.warn("[collections] failed to persist ui state:", err);
 	}
+}
+//#endregion
+//#region src/ui/styles.ts
+const STYLESHEET_ID = "collections.panel";
+const P = "safelight-collections";
+const CLASS = {
+	panel: `${P}-panel`,
+	empty: `${P}-empty`,
+	rowDragOver: `${P}-row-dragover`,
+	name: `${P}-name`,
+	count: `${P}-count`,
+	actionDanger: `${P}-action-danger`,
+	dialog: `${P}-dialog`,
+	footer: `${P}-footer`,
+	footerLead: `${P}-footer-lead`,
+	otherProjects: `${P}-other-projects`,
+	ruleRow: `${P}-rule-row`,
+	ruleChoice: `${P}-rule-choice`,
+	ruleOp: `${P}-rule-op`,
+	ruleValues: `${P}-rule-values`,
+	ruleValue: `${P}-rule-value`
+};
+function collectionsCss(t) {
+	const c = CLASS;
+	return `
+:where(.${c.panel}) { display: flex; flex-direction: column; gap: 0.25rem; padding: 0.75rem; }
+:where(.${c.empty}) { padding: 0.25rem 0.5rem; font-size: ${t.textSm}; color: ${t.textMuted}; }
+:where(.${c.rowDragOver}) { background-color: color-mix(in oklab, ${t.accent} 20%, transparent); box-shadow: 0 0 0 1px ${t.accent}; }
+:where(.${c.name}) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:where(.${c.count}) { margin-left: 0.125rem; color: ${t.textMuted}; }
+@media (hover: hover) { :where(.${c.actionDanger}:hover) { color: ${t.danger}; } }
+:where(.${c.dialog}) { font-size: ${t.textSm}; min-width: min(calc(${t.textSm} * 560 / 11), 90%); }
+:where(.${c.footer}) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
+:where(.${c.footerLead}) { margin-right: auto; align-self: center; }
+:where(.${c.otherProjects}) { margin-left: auto; white-space: nowrap; max-width: 100%; overflow: hidden; }
+:where(.${c.otherProjects} > span) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+:where(.${c.ruleRow}) { display: flex; align-items: center; gap: 6px; }
+:where(.${c.ruleChoice}) { flex: 1 1 0; min-width: 0; }
+:where(.${c.ruleOp}) { flex: 0 0 calc(${t.textSm} * 155 / 11); min-width: 0; }
+:where(.${c.ruleValues}) { flex: 0 0 calc(${t.textSm} * 210 / 11); display: flex; align-items: center; gap: 6px; }
+:where(.${c.ruleValue}) { flex: 1 1 0; min-width: 0; }
+`;
+}
+//#endregion
+//#region src/ui/CountText.tsx
+function CountText({ count }) {
+	const label = countLabel(count);
+	return /* @__PURE__ */ React.createElement("span", {
+		className: CLASS.count,
+		title: label.title
+	}, label.text);
+}
+//#endregion
+//#region src/ui/footer-error.ts
+function FooterError({ message }) {
+	return React.createElement("span", { className: CLASS.footerLead }, React.createElement(ui.Text, {
+		tone: "danger",
+		size: "xs",
+		role: "alert",
+		selectable: true,
+		children: message
+	}));
+}
+//#endregion
+//#region src/ui/AddToDialog.tsx
+function AddToDialog({ photoIds, close }) {
+	const revision = cs((s) => s.revision);
+	const photos = api.stores.useCatalogStore((s) => s.photos);
+	const [newName, setNewName] = React.useState("");
+	const [error, setError] = React.useState(null);
+	const t = ui.tokens;
+	const live = React.useMemo(() => new Set(photos.map((p) => p.id)), [photos]);
+	const regulars = React.useMemo(() => sortedCollections(cs.getState().collections).filter((c) => c.kind === "collection"), [revision]);
+	const createAndAdd = () => {
+		if (newName.trim() === "") return;
+		const result = createAndAddTo(newName, photoIds);
+		if (result.ok) setNewName("");
+		else setError(result.reason);
+	};
+	return /* @__PURE__ */ React.createElement(api.components.Dialog, {
+		title: `Add ${photoIds.length} ${photoIds.length === 1 ? "photo" : "photos"} to collection`,
+		width: 380,
+		onClose: close,
+		dismissOnBackdrop: false,
+		className: CLASS.dialog,
+		footer: /* @__PURE__ */ React.createElement(React.Fragment, null, error && /* @__PURE__ */ React.createElement(FooterError, { message: error }), /* @__PURE__ */ React.createElement(ui.Button, {
+			variant: "primary",
+			size: "sm",
+			onClick: close
+		}, "Done"))
+	}, regulars.length === 0 && /* @__PURE__ */ React.createElement("p", { style: { color: t.textMuted } }, "No collections yet"), regulars.map((c) => /* @__PURE__ */ React.createElement(CheckRow, {
+		key: c.id,
+		c,
+		photoIds,
+		live
+	})), /* @__PURE__ */ React.createElement("div", { style: {
+		display: "flex",
+		alignItems: "center",
+		gap: 6,
+		marginTop: 4
+	} }, /* @__PURE__ */ React.createElement(ui.TextInput, {
+		value: newName,
+		onChange: (v) => {
+			setNewName(v);
+			setError(null);
+		},
+		placeholder: "New collection…",
+		"aria-label": "New collection name",
+		onKeyDown: (e) => {
+			if (e.key === "Enter") createAndAdd();
+		}
+	}), /* @__PURE__ */ React.createElement(ui.Button, {
+		variant: "secondary",
+		size: "sm",
+		onClick: createAndAdd,
+		disabled: newName.trim() === ""
+	}, "Create")));
+}
+function CheckRow({ c, photoIds, live }) {
+	const members = new Set(c.memberIds);
+	const inCount = photoIds.filter((id) => members.has(id)).length;
+	const checked = inCount === 0 ? false : inCount === photoIds.length ? true : "mixed";
+	return /* @__PURE__ */ React.createElement("div", { style: {
+		display: "flex",
+		alignItems: "center",
+		gap: 8
+	} }, /* @__PURE__ */ React.createElement("div", { style: {
+		flex: 1,
+		minWidth: 0
+	} }, /* @__PURE__ */ React.createElement(ui.Checkbox, {
+		checked,
+		onChange: (next) => next ? addPhotosTo(c.id, photoIds) : removePhotosFrom(c.id, photoIds),
+		ariaLabel: c.name,
+		label: /* @__PURE__ */ React.createElement("span", { style: {
+			display: "block",
+			overflow: "hidden",
+			textOverflow: "ellipsis",
+			whiteSpace: "nowrap"
+		} }, c.name)
+	})), /* @__PURE__ */ React.createElement(CountText, { count: resolveCount(c, live, () => 0) }));
 }
 //#endregion
 //#region src/ui/menu.tsx
@@ -1128,152 +1525,6 @@ function plusIcon(size = 12) {
 	})]);
 }
 //#endregion
-//#region src/ui/Overlay.tsx
-function Overlay({ title, width, onClose, children, footer }) {
-	const t = ui.tokens;
-	const onCloseRef = React.useRef(onClose);
-	onCloseRef.current = onClose;
-	React.useEffect(() => ui.onEscape(() => onCloseRef.current()), []);
-	return /* @__PURE__ */ React.createElement("div", {
-		style: {
-			position: "fixed",
-			inset: 0,
-			zIndex: 900,
-			display: "flex",
-			alignItems: "center",
-			justifyContent: "center",
-			background: "rgba(0,0,0,0.5)"
-		},
-		onClick: onClose
-	}, /* @__PURE__ */ React.createElement("div", {
-		style: {
-			display: "flex",
-			flexDirection: "column",
-			gap: 10,
-			width: `min(94vw, ${width}px)`,
-			maxHeight: "80vh",
-			padding: 14,
-			borderRadius: 8,
-			border: `1px solid ${t.border}`,
-			background: t.surface1,
-			boxShadow: "0 12px 48px rgba(0,0,0,0.5)",
-			color: t.textPrimary,
-			fontSize: 11
-		},
-		onClick: (e) => e.stopPropagation()
-	}, /* @__PURE__ */ React.createElement("div", { style: {
-		fontSize: 13,
-		fontWeight: 600
-	} }, title), /* @__PURE__ */ React.createElement("div", { style: {
-		flex: 1,
-		minHeight: 0,
-		overflowY: "auto",
-		display: "flex",
-		flexDirection: "column",
-		gap: 8
-	} }, children), footer && /* @__PURE__ */ React.createElement("div", { style: {
-		display: "flex",
-		alignItems: "center",
-		gap: 6,
-		justifyContent: "flex-end"
-	} }, footer)));
-}
-//#endregion
-//#region src/ui/AddToDialog.tsx
-function AddToDialog({ photoIds }) {
-	const revision = cs((s) => s.revision);
-	const [newName, setNewName] = React.useState("");
-	const t = ui.tokens;
-	const regulars = React.useMemo(() => sortedCollections(cs.getState().collections).filter((c) => c.kind === "collection"), [revision]);
-	const createAndAdd = () => {
-		const name = newName.trim();
-		if (name === "") return;
-		addPhotosTo(createRegular(name), photoIds);
-		setNewName("");
-	};
-	return /* @__PURE__ */ React.createElement(Overlay, {
-		title: `Add ${photoIds.length} ${photoIds.length === 1 ? "photo" : "photos"} to collection`,
-		width: 380,
-		onClose: closeDialog,
-		footer: /* @__PURE__ */ React.createElement(ui.Button, {
-			variant: "primary",
-			size: "sm",
-			onClick: closeDialog
-		}, "Done")
-	}, regulars.length === 0 && /* @__PURE__ */ React.createElement("p", { style: {
-		fontSize: 10,
-		color: t.textMuted
-	} }, "No collections yet — create one below."), regulars.map((c) => /* @__PURE__ */ React.createElement(CheckRow, {
-		key: c.id,
-		c,
-		photoIds
-	})), /* @__PURE__ */ React.createElement("div", { style: {
-		display: "flex",
-		alignItems: "center",
-		gap: 6,
-		marginTop: 4
-	} }, /* @__PURE__ */ React.createElement(ui.TextInput, {
-		value: newName,
-		onChange: setNewName,
-		placeholder: "New collection…",
-		onKeyDown: (e) => {
-			if (e.key === "Enter") createAndAdd();
-		}
-	}), /* @__PURE__ */ React.createElement(ui.Button, {
-		variant: "secondary",
-		size: "sm",
-		onClick: createAndAdd,
-		disabled: newName.trim() === ""
-	}, "Create")));
-}
-function CheckRow({ c, photoIds }) {
-	const t = ui.tokens;
-	const [hover, setHover] = React.useState(false);
-	const members = new Set(c.memberIds);
-	const inCount = photoIds.filter((id) => members.has(id)).length;
-	const checked = inCount === photoIds.length && photoIds.length > 0;
-	const indeterminate = inCount > 0 && !checked;
-	const boxRef = React.useRef(null);
-	React.useEffect(() => {
-		if (boxRef.current) boxRef.current.indeterminate = indeterminate;
-	}, [indeterminate]);
-	const toggle = () => {
-		if (checked) removePhotosFrom(c.id, photoIds);
-		else addPhotosTo(c.id, photoIds);
-	};
-	return /* @__PURE__ */ React.createElement("label", {
-		onMouseEnter: () => setHover(true),
-		onMouseLeave: () => setHover(false),
-		style: {
-			display: "flex",
-			alignItems: "center",
-			gap: 8,
-			padding: "4px 6px",
-			borderRadius: 4,
-			cursor: "pointer",
-			background: hover ? t.surface2 : "transparent"
-		}
-	}, /* @__PURE__ */ React.createElement("input", {
-		ref: boxRef,
-		type: "checkbox",
-		checked,
-		onChange: toggle,
-		style: {
-			accentColor: t.accent,
-			margin: 0
-		}
-	}), /* @__PURE__ */ React.createElement("span", { style: {
-		flex: 1,
-		minWidth: 0,
-		overflow: "hidden",
-		textOverflow: "ellipsis",
-		whiteSpace: "nowrap"
-	} }, c.name), /* @__PURE__ */ React.createElement("span", { style: {
-		fontSize: 10,
-		color: t.textMuted
-	} }, c.memberIds.length));
-}
-//#endregion
 //#region src/ui/SmartEditor.tsx
 const STARTER_RULE = {
 	field: "rating",
@@ -1310,26 +1561,31 @@ function SmartEditor({ collectionId }) {
 		if (vanished) closeDialog();
 	}, [vanished]);
 	if (vanished) return null;
+	const changeRules = (next) => {
+		setRules(next);
+		setError(null);
+	};
 	const patchRule = (i, next) => {
-		setRules(rules.map((r, idx) => idx === i ? next : r));
+		changeRules(rules.map((r, idx) => idx === i ? next : r));
 	};
 	const save = () => {
 		const result = saveSmart(collectionId, name, match, rules);
 		if (!result.ok) setError(result.reason ?? "Couldn't save");
 	};
-	return /* @__PURE__ */ React.createElement(Overlay, {
+	return /* @__PURE__ */ React.createElement(api.components.Dialog, {
 		title: collectionId === null ? "New smart collection" : "Edit smart collection",
 		width: 560,
 		onClose: closeDialog,
-		footer: /* @__PURE__ */ React.createElement(React.Fragment, null, error && /* @__PURE__ */ React.createElement("span", { style: {
-			marginRight: "auto",
-			fontSize: 10,
-			color: t.labelRed
-		} }, error), /* @__PURE__ */ React.createElement("span", { style: {
-			marginRight: error ? 0 : "auto",
-			fontSize: 10,
-			color: t.textMuted
-		} }, "Matches ", matchCount, " of ", photos.length, " photos"), /* @__PURE__ */ React.createElement(ui.Button, {
+		onSubmit: save,
+		dismissOnBackdrop: false,
+		className: CLASS.dialog,
+		footer: /* @__PURE__ */ React.createElement(React.Fragment, null, error && /* @__PURE__ */ React.createElement(FooterError, { message: error }), /* @__PURE__ */ React.createElement("span", {
+			className: error ? void 0 : CLASS.footerLead,
+			style: {
+				alignSelf: "center",
+				color: t.textMuted
+			}
+		}, "Matches ", matchCount, " of ", photos.length, " photos"), /* @__PURE__ */ React.createElement(ui.Button, {
 			variant: "ghost",
 			size: "sm",
 			onClick: closeDialog
@@ -1360,11 +1616,11 @@ function SmartEditor({ collectionId }) {
 		key: i,
 		rule,
 		onChange: (next) => patchRule(i, next),
-		onRemove: rules.length > 1 ? () => setRules(rules.filter((_, idx) => idx !== i)) : void 0
+		onRemove: rules.length > 1 ? () => changeRules(rules.filter((_, idx) => idx !== i)) : void 0
 	})), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement(ui.Button, {
 		variant: "ghost",
 		size: "sm",
-		onClick: () => setRules([...rules, { ...STARTER_RULE }]),
+		onClick: () => changeRules([...rules, { ...STARTER_RULE }]),
 		title: "Add rule"
 	}, /* @__PURE__ */ React.createElement("span", { style: {
 		display: "inline-flex",
@@ -1372,23 +1628,14 @@ function SmartEditor({ collectionId }) {
 		gap: 4
 	} }, plusIcon(10), " Add rule"))));
 }
-function valuePlaceholder(def, op) {
-	if (def.kind === "date") return op === "lastdays" || op === "notlastdays" ? "days" : "YYYY-MM-DD";
-	if (def.field === "shutter") return "e.g. 1/250";
-	if (def.kind === "number") return "value";
-	return "text";
-}
 function RuleRow({ rule, onChange, onRemove }) {
 	const t = ui.tokens;
 	const def = fieldDef(rule.field);
 	const opDef = def?.ops.find((o) => o.op === rule.op);
-	if (!def || !opDef) return /* @__PURE__ */ React.createElement("div", { style: {
-		display: "flex",
-		alignItems: "center",
-		gap: 6,
-		fontSize: 10,
-		color: t.textMuted
-	} }, /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }, "Unsupported rule (", rule.field, " ", rule.op, ") — kept, but matches nothing here."), onRemove && /* @__PURE__ */ React.createElement(RemoveButton, { onRemove }));
+	if (!def || !opDef) return /* @__PURE__ */ React.createElement("div", {
+		className: CLASS.ruleRow,
+		style: { color: t.textMuted }
+	}, /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }, "Unsupported rule (", rule.field, " ", rule.op, ") — kept, but matches nothing here."), onRemove && /* @__PURE__ */ React.createElement(RemoveButton, { onRemove }));
 	const changeField = (field) => {
 		const nextDef = fieldDef(field);
 		if (nextDef) onChange(freshRule(nextDef));
@@ -1408,7 +1655,7 @@ function RuleRow({ rule, onChange, onRemove }) {
 	const valueSlot = (slot) => {
 		const key = slot === 1 ? "value" : "value2";
 		const current = rule[key] ?? "";
-		if (def.kind === "enum" && def.options) return /* @__PURE__ */ React.createElement(ui.Select, {
+		if (def.kind === "enum" && def.options) return /* @__PURE__ */ React.createElement("div", { className: CLASS.ruleValue }, /* @__PURE__ */ React.createElement(ui.Select, {
 			value: current,
 			onChange: (v) => onChange({
 				...rule,
@@ -1416,21 +1663,20 @@ function RuleRow({ rule, onChange, onRemove }) {
 			}),
 			options: def.options,
 			ariaLabel: `${def.label} value`
-		});
-		return /* @__PURE__ */ React.createElement("div", { style: { width: slot === 2 || opDef.values === 2 ? 90 : 130 } }, /* @__PURE__ */ React.createElement(ui.TextInput, {
+		}));
+		const hint = valueHint(def, rule.op);
+		return /* @__PURE__ */ React.createElement("div", { className: CLASS.ruleValue }, /* @__PURE__ */ React.createElement(ui.TextInput, {
 			value: current,
 			onChange: (v) => onChange({
 				...rule,
 				[key]: v
 			}),
-			placeholder: valuePlaceholder(def, rule.op)
+			placeholder: hint.placeholder,
+			title: hint.title,
+			"aria-label": `${def.label} value`
 		}));
 	};
-	return /* @__PURE__ */ React.createElement("div", { style: {
-		display: "flex",
-		alignItems: "center",
-		gap: 6
-	} }, /* @__PURE__ */ React.createElement(ui.Select, {
+	return /* @__PURE__ */ React.createElement("div", { className: CLASS.ruleRow }, /* @__PURE__ */ React.createElement("div", { className: CLASS.ruleChoice }, /* @__PURE__ */ React.createElement(ui.Select, {
 		value: rule.field,
 		onChange: changeField,
 		options: FIELD_DEFS.map((d) => ({
@@ -1438,7 +1684,7 @@ function RuleRow({ rule, onChange, onRemove }) {
 			label: d.label
 		})),
 		ariaLabel: "Rule field"
-	}), /* @__PURE__ */ React.createElement(ui.Select, {
+	})), /* @__PURE__ */ React.createElement("div", { className: CLASS.ruleOp }, /* @__PURE__ */ React.createElement(ui.Select, {
 		value: rule.op,
 		onChange: changeOp,
 		options: def.ops.map((o) => ({
@@ -1446,34 +1692,20 @@ function RuleRow({ rule, onChange, onRemove }) {
 			label: o.label
 		})),
 		ariaLabel: "Rule operator"
-	}), opDef.values >= 1 && valueSlot(1), opDef.values === 2 && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { style: {
-		fontSize: 10,
-		color: t.textMuted
-	} }, "and"), valueSlot(2)), /* @__PURE__ */ React.createElement("span", { style: { marginLeft: "auto" } }, onRemove && /* @__PURE__ */ React.createElement(RemoveButton, { onRemove })));
+	})), /* @__PURE__ */ React.createElement("div", { className: CLASS.ruleValues }, opDef.values >= 1 && valueSlot(1), opDef.values === 2 && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { style: { color: t.textMuted } }, "and"), valueSlot(2))), /* @__PURE__ */ React.createElement("span", { style: { marginLeft: "auto" } }, onRemove && /* @__PURE__ */ React.createElement(RemoveButton, { onRemove })));
 }
 function RemoveButton({ onRemove }) {
-	const t = ui.tokens;
-	const [hover, setHover] = React.useState(false);
-	return /* @__PURE__ */ React.createElement("button", {
-		onClick: onRemove,
-		onMouseEnter: () => setHover(true),
-		onMouseLeave: () => setHover(false),
+	return /* @__PURE__ */ React.createElement(ui.Button, {
+		variant: "ghost",
+		size: "sm",
+		className: CLASS.actionDanger,
 		title: "Remove rule",
 		"aria-label": "Remove rule",
-		style: {
-			background: "transparent",
-			border: "none",
-			padding: "0 4px",
-			cursor: "pointer",
-			color: hover ? t.labelRed : t.textMuted,
-			fontSize: 13,
-			lineHeight: 1
-		}
+		onClick: onRemove
 	}, "×");
 }
 //#endregion
 //#region src/ui/CollectionsPanel.tsx
-const DND_PHOTOS = "application/x-safelight-photos";
 function CollectionsPanel() {
 	const revision = cs((s) => s.revision);
 	const activeId = cs((s) => s.activeId);
@@ -1482,10 +1714,7 @@ function CollectionsPanel() {
 	const dialog = cs((s) => s.dialog);
 	const photos = api.stores.useCatalogStore((s) => s.photos);
 	const { menu, openMenu } = useMenu();
-	React.useEffect(() => {
-		setPanelMounted(true);
-		return () => setPanelMounted(false);
-	}, []);
+	React.useEffect(panelMounted, []);
 	const live = React.useMemo(() => new Set(photos.map((p) => p.id)), [photos]);
 	const counts = React.useMemo(() => {
 		const ctx = ruleContext();
@@ -1500,19 +1729,7 @@ function CollectionsPanel() {
 	const sorted = React.useMemo(() => sortedCollections(cs.getState().collections), [revision]);
 	const hidden = sorted.filter((c) => !isRelevant(c, live));
 	const visible = showUnrelated ? sorted : sorted.filter((c) => isRelevant(c, live));
-	const t = ui.tokens;
-	return /* @__PURE__ */ React.createElement("div", { style: {
-		display: "flex",
-		flexDirection: "column",
-		gap: 2,
-		padding: 8,
-		fontSize: 11
-	} }, visible.length === 0 ? /* @__PURE__ */ React.createElement("p", { style: {
-		padding: "6px 4px",
-		fontSize: 10,
-		color: t.textMuted,
-		lineHeight: 1.5
-	} }, "No collections yet. Create one below, then add photos by right-click, drag-and-drop, or B for the target collection.") : visible.map((c) => /* @__PURE__ */ React.createElement(Row, {
+	return /* @__PURE__ */ React.createElement("div", { className: CLASS.panel }, visible.length === 0 ? /* @__PURE__ */ React.createElement("p", { className: CLASS.empty }, "No collections") : /* @__PURE__ */ React.createElement(ui.List, { ariaLabel: "Collections" }, visible.map((c) => /* @__PURE__ */ React.createElement(Row, {
 		key: c.id,
 		c,
 		active: activeId === c.id,
@@ -1523,15 +1740,10 @@ function CollectionsPanel() {
 			elsewhere: 0
 		},
 		openMenu
-	})), /* @__PURE__ */ React.createElement("div", { style: {
-		display: "flex",
-		alignItems: "center",
-		gap: 4,
-		marginTop: 6
-	} }, /* @__PURE__ */ React.createElement(ui.Button, {
+	}))), /* @__PURE__ */ React.createElement("div", { className: CLASS.footer }, /* @__PURE__ */ React.createElement(ui.Button, {
 		variant: "ghost",
 		size: "sm",
-		title: "New collection",
+		title: "New collection. Add photos by right-click, drag-and-drop, or B for the target collection",
 		onClick: () => createRegular()
 	}, /* @__PURE__ */ React.createElement("span", { style: {
 		display: "inline-flex",
@@ -1540,34 +1752,28 @@ function CollectionsPanel() {
 	} }, plusIcon(10), " Collection")), /* @__PURE__ */ React.createElement(ui.Button, {
 		variant: "ghost",
 		size: "sm",
-		title: "New smart collection",
+		title: "New smart collection: photos that match rules",
 		onClick: () => createSmart()
 	}, /* @__PURE__ */ React.createElement("span", { style: {
 		display: "inline-flex",
 		alignItems: "center",
 		gap: 4
-	} }, plusIcon(10), " Smart")), hidden.length > 0 && /* @__PURE__ */ React.createElement("button", {
+	} }, plusIcon(10), " Smart")), hidden.length > 0 && /* @__PURE__ */ React.createElement(ui.Button, {
+		variant: "ghost",
+		size: "sm",
+		title: "Collections whose photos live in other project folders",
 		onClick: toggleShowUnrelated,
-		style: {
-			marginLeft: "auto",
-			background: "transparent",
-			border: "none",
-			padding: "2px 4px",
-			cursor: "pointer",
-			fontSize: 10,
-			color: t.textMuted
-		},
-		title: "Collections whose photos live in other project folders"
-	}, showUnrelated ? "Hide other projects" : `Show ${hidden.length} from other projects`)), menu, dialog.kind === "addTo" && /* @__PURE__ */ React.createElement(AddToDialog, { photoIds: dialog.photoIds }), dialog.kind === "smartEdit" && /* @__PURE__ */ React.createElement(SmartEditor, {
+		className: CLASS.otherProjects
+	}, /* @__PURE__ */ React.createElement("span", null, showUnrelated ? "Hide other projects" : `Show ${hidden.length} from other projects`))), menu, dialog.kind === "smartEdit" && /* @__PURE__ */ React.createElement(SmartEditor, {
 		key: dialog.collectionId ?? "new",
 		collectionId: dialog.collectionId
 	}));
 }
 function Row({ c, active, isTarget, unrelated, count, openMenu }) {
 	const editing = cs((s) => s.editingId) === c.id;
-	const confirming = cs((s) => s.confirmDeleteId) === c.id;
-	const [hover, setHover] = React.useState(false);
+	const accentIcon = cs((s) => s.shownIcon) === "accent";
 	const [dropHover, setDropHover] = React.useState(false);
+	const [keyboardFocus, setKeyboardFocus] = React.useState(false);
 	const t = ui.tokens;
 	const menuItems = () => {
 		const items = [{
@@ -1591,145 +1797,54 @@ function Row({ c, active, isTarget, unrelated, count, openMenu }) {
 		items.push({
 			label: "Delete…",
 			danger: true,
-			onClick: () => setConfirmDelete(c.id)
+			onClick: () => void confirmDeleteAction(c.id)
 		});
 		return items;
 	};
 	const acceptsDrop = c.kind === "collection";
-	const rowStyle = {
-		display: "flex",
-		alignItems: "center",
-		gap: 6,
-		padding: "4px 6px",
-		borderRadius: 4,
-		cursor: "pointer",
-		userSelect: "none",
-		opacity: unrelated ? .5 : 1,
-		color: t.textPrimary,
-		background: active ? t.surface3 : hover ? t.surface2 : "transparent",
-		boxShadow: dropHover ? `inset 0 0 0 1px ${t.accent}` : active ? `inset 2px 0 0 0 ${t.accent}` : "none"
-	};
-	return /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", {
-		style: rowStyle,
-		onMouseEnter: () => setHover(true),
-		onMouseLeave: () => setHover(false),
-		onClick: () => {
-			if (!editing) toggleActive(c.id);
+	return /* @__PURE__ */ React.createElement(ui.ListRow, {
+		label: c.name,
+		leading: /* @__PURE__ */ React.createElement("span", { style: {
+			display: "flex",
+			color: active ? accentIcon ? t.accent : void 0 : t.textMuted
+		} }, c.kind === "smart" ? smartIcon(12) : collectionIcon(12)),
+		detail: /* @__PURE__ */ React.createElement(React.Fragment, null, isTarget && /* @__PURE__ */ React.createElement("span", {
+			title: "Target collection (B adds here)",
+			style: { display: "inline-flex" }
+		}, /* @__PURE__ */ React.createElement(ui.Badge, null, "+")), /* @__PURE__ */ React.createElement(CountText, { count })),
+		selected: active,
+		dimmed: unrelated,
+		className: dropHover ? CLASS.rowDragOver : void 0,
+		"data-keyboard-capture": keyboardFocus ? "" : void 0,
+		onFocus: (e) => setKeyboardFocus(e.currentTarget.matches(":focus-visible")),
+		onBlur: () => setKeyboardFocus(false),
+		onPointerDown: () => setKeyboardFocus(false),
+		renaming: editing,
+		onRenamingChange: (next) => setEditing(next ? c.id : null),
+		onRename: (name) => void renameAction(c.id, name),
+		onMouseDown: (e) => {
+			if (e.detail > 1) e.preventDefault();
 		},
-		onDoubleClick: () => setEditing(c.id),
+		onClick: (e) => clickRow(c.id, e.detail),
+		onDoubleClick: (e) => {
+			e.preventDefault();
+			renameFromDoubleClick(c.id);
+		},
 		onContextMenu: (e) => {
 			e.preventDefault();
 			openMenu(e, menuItems());
 		},
 		onDragOver: acceptsDrop ? (e) => {
-			if (e.dataTransfer.types.includes(DND_PHOTOS)) {
+			if (acceptPhotoDrag(e)) {
 				e.preventDefault();
-				e.dataTransfer.dropEffect = "copy";
 				setDropHover(true);
 			}
 		} : void 0,
 		onDragLeave: acceptsDrop ? () => setDropHover(false) : void 0,
 		onDrop: acceptsDrop ? (e) => {
 			setDropHover(false);
-			const raw = e.dataTransfer.getData(DND_PHOTOS);
-			if (!raw) return;
-			e.preventDefault();
-			try {
-				const ids = JSON.parse(raw);
-				if (Array.isArray(ids) && ids.every((x) => typeof x === "string")) addPhotosTo(c.id, ids);
-			} catch {}
+			if (dropPhotos(c.id, e)) e.preventDefault();
 		} : void 0
-	}, /* @__PURE__ */ React.createElement("span", { style: {
-		display: "flex",
-		color: active ? t.accent : t.textMuted
-	} }, c.kind === "smart" ? smartIcon(12) : collectionIcon(12)), editing ? /* @__PURE__ */ React.createElement(RenameInput, {
-		id: c.id,
-		initial: c.name
-	}) : /* @__PURE__ */ React.createElement("span", { style: {
-		flex: 1,
-		minWidth: 0,
-		overflow: "hidden",
-		textOverflow: "ellipsis",
-		whiteSpace: "nowrap"
-	} }, c.name), isTarget && /* @__PURE__ */ React.createElement("span", {
-		title: "Target collection (B adds here)",
-		style: {
-			fontSize: 9,
-			lineHeight: 1,
-			padding: "2px 4px",
-			borderRadius: 999,
-			background: t.surface3,
-			color: t.accent,
-			fontWeight: 700
-		}
-	}, "+"), /* @__PURE__ */ React.createElement("span", {
-		title: count.elsewhere > 0 ? `${count.shown} here · ${count.elsewhere} in other projects` : void 0,
-		style: {
-			fontSize: 10,
-			color: t.textMuted
-		}
-	}, count.shown, count.elsewhere > 0 ? "*" : "")), confirming && /* @__PURE__ */ React.createElement("div", { style: {
-		display: "flex",
-		alignItems: "center",
-		gap: 6,
-		padding: "4px 6px 6px 24px",
-		fontSize: 10,
-		color: t.textSecondary
-	} }, /* @__PURE__ */ React.createElement("span", { style: {
-		flex: 1,
-		minWidth: 0,
-		overflow: "hidden",
-		textOverflow: "ellipsis",
-		whiteSpace: "nowrap"
-	} }, "Delete “", c.name, "”?"), /* @__PURE__ */ React.createElement(ui.Button, {
-		variant: "danger",
-		size: "sm",
-		onClick: () => deleteAction(c.id)
-	}, "Delete"), /* @__PURE__ */ React.createElement(ui.Button, {
-		variant: "ghost",
-		size: "sm",
-		onClick: () => setConfirmDelete(null)
-	}, "Cancel")));
-}
-function RenameInput({ id, initial }) {
-	const [value, setValue] = React.useState(initial);
-	const ref = React.useRef(null);
-	const t = ui.tokens;
-	React.useEffect(() => {
-		ref.current?.focus();
-		ref.current?.select();
-	}, []);
-	const commit = () => {
-		if (value.trim() === "" || value.trim() === initial) {
-			setEditing(null);
-			return;
-		}
-		if (!renameAction(id, value).ok) ref.current?.focus();
-	};
-	return /* @__PURE__ */ React.createElement("input", {
-		ref,
-		value,
-		onChange: (e) => setValue(e.target.value),
-		onClick: (e) => e.stopPropagation(),
-		onDoubleClick: (e) => e.stopPropagation(),
-		onKeyDown: (e) => {
-			e.stopPropagation();
-			if (e.key === "Enter") commit();
-			if (e.key === "Escape") setEditing(null);
-		},
-		onBlur: commit,
-		style: {
-			flex: 1,
-			minWidth: 0,
-			boxSizing: "border-box",
-			borderRadius: 4,
-			border: `1px solid ${t.borderSubtle}`,
-			background: t.surface2,
-			color: t.textPrimary,
-			fontSize: 11,
-			padding: "2px 6px",
-			outline: "none"
-		}
 	});
 }
 //#endregion
@@ -1739,6 +1854,10 @@ const FILTER_ID = `${ID}.filter`;
 function activate(api) {
 	initRuntime(api);
 	initCollectionsStore();
+	api.registerStylesheet({
+		id: STYLESHEET_ID,
+		css: collectionsCss(api.ui.tokens)
+	});
 	api.registerPanel({
 		id: PANEL_ID,
 		title: "Collections",
@@ -1750,13 +1869,21 @@ function activate(api) {
 			width: 240
 		}
 	});
+	api.registerSettings({
+		title: "Collections",
+		fields: [
+			CLICK_SETTING,
+			DOUBLE_CLICK_SETTING,
+			ICON_SETTING
+		]
+	});
 	const syncFilter = () => {
 		const predicate = activePredicate();
 		api.registerGridFilter({
 			id: FILTER_ID,
 			test: predicate ?? (() => true),
 			reads: activeReads(),
-			onClear: deactivateCollection
+			onClear: dismissCollection
 		});
 	};
 	syncFilter();
@@ -1772,7 +1899,7 @@ function activate(api) {
 		id: `${ID}.add`,
 		order: 13,
 		label: (ids) => ids.length > 1 ? `Add to collection… (${ids.length})` : "Add to collection…",
-		onClick: openAddTo
+		onClick: (ids) => openAddTo(ids, AddToDialog)
 	});
 	const activeRegular = () => {
 		const s = cs.getState();
@@ -1814,6 +1941,7 @@ function deactivate() {
 	flushRemovedPhotos();
 	flushPersist();
 	disposeCollectionsStore();
+	api.unregisterStylesheet(STYLESHEET_ID);
 }
 //#endregion
 export { activate, deactivate };

@@ -39,7 +39,7 @@ const smart = {
 }
 
 // Junk rules drop from a smart collection without dropping the collection;
-// unknown FIELDS are kept (they compile inert — forward compatibility).
+// unknown FIELDS are kept (they match nothing — forward compatibility).
 {
   const file = sanitizeFile({
     version: 1,

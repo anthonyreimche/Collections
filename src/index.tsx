@@ -1,17 +1,20 @@
 // Collections — entry point. Registers the Collections panel, the active-
 // collection grid filter, the Library context-menu actions, the B target-
-// collection shortcut, and removal hygiene.
+// collection shortcut, its preference, and removal hygiene.
 
-import { initRuntime } from "./runtime";
+import { api as host, initRuntime } from "./runtime";
 import type { SafelightAPI } from "./safelight";
 import {
   activePredicate,
   activeReads,
+  CLICK_SETTING,
   cs,
-  deactivateCollection,
+  dismissCollection,
   disposeCollectionsStore,
+  DOUBLE_CLICK_SETTING,
   flushPersist,
   flushRemovedPhotos,
+  ICON_SETTING,
   initCollectionsStore,
   openAddTo,
   PANEL_ID,
@@ -19,7 +22,9 @@ import {
   removePhotosFrom,
   toggleTargetMembership,
 } from "./store.ts";
+import { AddToDialog } from "./ui/AddToDialog.tsx";
 import { CollectionsPanel } from "./ui/CollectionsPanel.tsx";
+import { collectionsCss, STYLESHEET_ID } from "./ui/styles.ts";
 
 const ID = "com.safelight.collections";
 const FILTER_ID = `${ID}.filter`;
@@ -27,6 +32,7 @@ const FILTER_ID = `${ID}.filter`;
 export function activate(api: SafelightAPI): void {
   initRuntime(api);
   initCollectionsStore();
+  api.registerStylesheet({ id: STYLESHEET_ID, css: collectionsCss(api.ui.tokens) });
 
   api.registerPanel({
     id: PANEL_ID,
@@ -36,6 +42,8 @@ export function activate(api: SafelightAPI): void {
     defaultDock: { module: "library", direction: "left", order: 0.5, width: 240 },
   });
 
+  api.registerSettings({ title: "Collections", fields: [CLICK_SETTING, DOUBLE_CLICK_SETTING, ICON_SETTING] });
+
   // The grid predicate follows the active collection. Re-registering the same
   // id replaces the entry; membership and rule edits while active re-derive it.
   const syncFilter = () => {
@@ -44,7 +52,7 @@ export function activate(api: SafelightAPI): void {
       id: FILTER_ID,
       test: predicate ?? (() => true),
       reads: activeReads(),
-      onClear: deactivateCollection,
+      onClear: dismissCollection,
     });
   };
   syncFilter();
@@ -61,7 +69,7 @@ export function activate(api: SafelightAPI): void {
     id: `${ID}.add`,
     order: 13,
     label: (ids) => (ids.length > 1 ? `Add to collection… (${ids.length})` : "Add to collection…"),
-    onClick: openAddTo,
+    onClick: (ids) => openAddTo(ids, AddToDialog),
   });
 
   // Targets the ACTIVE collection (the one the grid is showing), so it only
@@ -111,4 +119,5 @@ export function deactivate(): void {
   flushRemovedPhotos();
   flushPersist();
   disposeCollectionsStore();
+  host.unregisterStylesheet(STYLESHEET_ID);
 }

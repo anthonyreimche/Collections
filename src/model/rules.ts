@@ -1,11 +1,14 @@
 // Smart-collection predicate compiler. Pure and synchronous — rules compile
 // once per change into a closure evaluated over the loaded photos array.
-// Contract: an unknown field/op compiles to null (inert — forward
-// compatibility with files from newer versions); a known op whose value is
-// malformed or missing compiles to never-match, and never throws.
+// Contract: compileRule returns null for an unknown field/op (a rule from a
+// newer version, kept so the file round-trips), and compileRules treats that
+// rule as matching nothing: skipping it would widen a Match all collection.
+// A known op whose value is malformed or missing compiles to never-match, and
+// nothing throws.
 
 import type { CatalogPhoto, ExifData } from "../safelight";
-import type { Match, Rule } from "./types.ts";
+import type { FieldDef, Match, Rule } from "./types.ts";
+import { fieldDef } from "./types.ts";
 
 export type PhotoPredicate = (p: CatalogPhoto) => boolean;
 
@@ -16,12 +19,9 @@ export interface RuleContext {
   shutterSeconds: (exif: Pick<ExifData, "shutterSpeed">) => number | null;
 }
 
-/** Compile a rule list. Zero effective rules matches everything (an inert
- *  collection lists all photos rather than none). */
+/** Compile a rule list. An empty list matches everything. */
 export function compileRules(rules: Rule[], match: Match, ctx: RuleContext): PhotoPredicate {
-  const clauses = rules
-    .map((r) => compileRule(r, ctx))
-    .filter((c): c is PhotoPredicate => c !== null);
+  const clauses = rules.map((r) => compileRule(r, ctx) ?? never);
   if (clauses.length === 0) return () => true;
   return match === "all"
     ? (p) => clauses.every((c) => c(p))
@@ -70,6 +70,35 @@ export function compileRule(rule: Rule, ctx: RuleContext): PhotoPredicate | null
     default:
       return null;
   }
+}
+
+/** Why a known rule matches nothing because of its values, or null. The editor
+ *  refuses to save such a rule; a rule from a newer version is left alone. */
+export function ruleProblem(rule: Rule, ctx: RuleContext): string | null {
+  const def = fieldDef(rule.field);
+  const opDef = def?.ops.find((o) => o.op === rule.op);
+  if (!def || !opDef) return null;
+  const slots = [rule.value ?? "", rule.value2 ?? ""].slice(0, opDef.values);
+  for (const v of slots) {
+    if (v.trim() === "" && def.field !== "folder") return `${def.label} needs a value`;
+    const expected = unreadable(def, rule.op, v, ctx);
+    if (expected !== null) return `${def.label}: “${v.trim()}” isn't ${expected}`;
+  }
+  if (compileRule(rule, ctx) === never) return `${def.label}: the first value is above the second`;
+  return null;
+}
+
+/** What a value slot should hold, when its text isn't that. */
+function unreadable(def: FieldDef, op: string, v: string, ctx: RuleContext): string | null {
+  const { field, kind } = def;
+  if (field === "shutter") return ctx.shutterSeconds({ shutterSpeed: v }) === null ? "a shutter speed" : null;
+  if (kind === "number") return Number.isNaN(Number(v)) ? "a number" : null;
+  if (kind === "date" && (op === "lastdays" || op === "notlastdays")) {
+    return Number.isFinite(Number(v)) ? null : "a number of days";
+  }
+  if (kind === "date") return parseDay(v) === null ? "a date (YYYY-MM-DD)" : null;
+  if (kind === "enum") return def.options?.some((o) => o.value === v) ? null : "one of the choices";
+  return null;
 }
 
 // ── parsers ──────────────────────────────────────────────────────────────────

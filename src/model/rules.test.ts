@@ -1,16 +1,18 @@
 // Predicate-compiler coverage: every field and op, malformed values never
-// match (and never throw), unknown fields stay inert, all/any composition.
+// match (and never throw), unknown fields match nothing, all/any composition.
 // Run: node --experimental-strip-types src/model/rules.test.ts
 
 import assert from "node:assert";
 import type { CatalogPhoto } from "../safelight";
 import type { Rule, Match } from "./types.ts";
+import { fieldDef, valueHint } from "./types.ts";
 import {
   compileRule,
   compileRules,
   extensionOf,
   isRawExtension,
   parseDay,
+  ruleProblem,
   type RuleContext,
 } from "./rules.ts";
 import { shutterSeconds } from "../test-support/shutter-seconds.ts";
@@ -209,7 +211,7 @@ assert.ok(matches({ field: "virtualcopy", op: "is" }, photo({ copyOf: "master1" 
 assert.ok(matches({ field: "virtualcopy", op: "isnot" }, photo()));
 assert.ok(!matches({ field: "virtualcopy", op: "is" }, photo()));
 
-// ── unknown fields / ops are inert (null), not failures ──────────────────────
+// ── unknown fields / ops compile to null (recognised as unsupported), not failures
 
 assert.equal(compileRule({ field: "hologram", op: "is", value: "x" }, CTX), null);
 assert.equal(compileRule({ field: "rating", op: "sparkles", value: "3" }, CTX), null);
@@ -227,8 +229,61 @@ assert.ok(!all(photo({ rating: 1 })));
 assert.ok(any(photo({ rating: 1 })));
 assert.ok(!any(photo({ rating: 1, keywords: [] })));
 
-// Zero effective rules (empty, or all-unknown) matches everything.
+// An empty rule list matches everything.
 assert.ok(compileRules([], "all", CTX)(photo()));
-assert.ok(compileRules([{ field: "hologram", op: "is" }], "any", CTX)(photo({ rating: 0, keywords: [] })));
+
+// A rule from a newer version matches nothing, as the editor says: under Match
+// all it can't be skipped (that would widen the collection), and a collection
+// of nothing but such rules shows no photos rather than every photo.
+{
+  const future: Rule = { field: "colourTemperature", op: "warmerthan" };
+  const rated: Rule = { field: "rating", op: "atleast", value: "1" };
+  assert.ok(!compileRules([future, rated], "all", CTX)(photo({ rating: 3 })), "unknown rule under all matches nothing");
+  assert.ok(compileRules([future, rated], "any", CTX)(photo({ rating: 3 })), "the other rules still match under any");
+  assert.ok(!compileRules([future, rated], "any", CTX)(photo({ rating: 0 })));
+  assert.ok(!compileRules([future], "all", CTX)(photo()), "only unknown rules: no photos");
+  assert.ok(!compileRules([future], "any", CTX)(photo()));
+  assert.ok(!compileRules([{ field: "rating", op: "sparkles", value: "3" }], "all", CTX)(photo()), "unknown op too");
+}
+
+// ── value hints: the editor tells what a field's value takes ────────────────
+
+{
+  const hint = (field: string, op: string) => valueHint(fieldDef(field)!, op);
+  const filetype = hint("filetype", "is");
+  assert.ok(/RAW/.test(filetype.placeholder), "the file type placeholder offers the RAW group");
+  assert.ok(filetype.title && /RAW/.test(filetype.title), "and its tooltip says what RAW matches");
+  assert.notEqual(filetype.placeholder, "text");
+  assert.equal(hint("captured", "lastdays").placeholder, "days");
+  assert.equal(hint("captured", "between").placeholder, "YYYY-MM-DD");
+  assert.equal(hint("shutter", "atleast").placeholder, "e.g. 1/250");
+  assert.equal(hint("iso", "is").placeholder, "value");
+  assert.equal(hint("keyword", "contains").placeholder, "text");
+}
+
+// ── a value the compiler can't read is told before the rule is saved ────────
+
+{
+  const problem = (rule: Rule) => ruleProblem(rule, CTX);
+  assert.match(problem({ field: "iso", op: "atleast", value: "abc" }) ?? "", /ISO.*“abc”.*number/);
+  assert.match(problem({ field: "iso", op: "atleast", value: " " }) ?? "", /ISO needs a value/);
+  assert.match(problem({ field: "aperture", op: "between", value: "2.8", value2: "x" }) ?? "", /“x”/);
+  assert.match(problem({ field: "focal", op: "between", value: "200", value2: "50" }) ?? "", /Focal length/);
+  assert.match(problem({ field: "captured", op: "before", value: "2026-02-30" }) ?? "", /YYYY-MM-DD/);
+  assert.match(problem({ field: "captured", op: "lastdays", value: "week" }) ?? "", /days/);
+  assert.match(problem({ field: "captured", op: "between", value: "2026-05-01", value2: "2026-04-01" }) ?? "", /Capture date/);
+  assert.match(problem({ field: "shutter", op: "atleast", value: "fast" }) ?? "", /shutter speed/);
+  assert.match(problem({ field: "keyword", op: "contains", value: "" }) ?? "", /Keyword needs a value/);
+  assert.match(problem({ field: "flag", op: "is", value: "maybe" }) ?? "", /Flag/);
+
+  assert.equal(problem({ field: "iso", op: "atleast", value: "800" }), null);
+  assert.equal(problem({ field: "aperture", op: "between", value: "2.8", value2: "5.6" }), null);
+  assert.equal(problem({ field: "captured", op: "between", value: "2026-04-01", value2: "2026-05-01" }), null);
+  assert.equal(problem({ field: "captured", op: "lastdays", value: "30" }), null);
+  assert.equal(problem({ field: "shutter", op: "atmost", value: "1/250" }), null);
+  assert.equal(problem({ field: "folder", op: "under", value: "" }), null, "an empty folder is the project root");
+  assert.equal(problem({ field: "gps", op: "has" }), null, "an op without a value has nothing to read");
+  assert.equal(problem({ field: "future", op: "x", value: "?" }), null, "a newer version's rule is kept as it is");
+}
 
 console.log("OK — rules.test.ts");

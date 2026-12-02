@@ -62,13 +62,21 @@ const settingsListeners = new Set();
 const registered = { menus: new Map() };
 const dockToggles = [];
 const notices = [];
+const dialogs = [];
 // core's api.catalog.targetIds: the selection, else the active photo.
 let targets = [];
 const api = {
   version: 1,
   extensionId: "com.safelight.collections",
   react: { createElement: () => null, Fragment: Symbol("Fragment") },
-  ui: { tokens: {}, notify: (n) => notices.push(n) },
+  ui: {
+    tokens: {},
+    notify: (n) => notices.push(n),
+    openDialog: (component) => {
+      dialogs.push(component);
+      return () => {};
+    },
+  },
   catalog: { targetIds: () => targets },
   stores: { useCatalogStore, useUIStore, create: makeStore },
   dock: { togglePanel: (id) => dockToggles.push(id) },
@@ -85,6 +93,9 @@ const api = {
   registerGridMenuItem: (c) => registered.menus.set(c.id, c),
   registerCatalogHooks: (c) => (registered.hooks = c),
   registerKeybinding: (c) => (registered.key = c),
+  registerStylesheet: (c) => (registered.stylesheet = c),
+  unregisterStylesheet: (id) => (registered.unstyled = id),
+  registerSettings: (c) => (registered.settings = c),
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -102,6 +113,16 @@ assert.ok(registered.filter, "grid filter registered");
 assert.ok(registered.hooks?.onPhotoRemove, "remove hook registered");
 assert.equal(registered.key?.defaultCombo, "B");
 assert.equal(registered.key?.category, "Library");
+assert.deepEqual(
+  registered.settings?.fields.map((f) => [f.key, f.default]),
+  [
+    ["rowClick", "now"],
+    ["doubleClickRename", "restore"],
+    ["shownIcon", "text"],
+  ],
+  "the click, double-click and shown-icon preferences are in Preferences",
+);
+assert.equal(registered.settings?.title, "Collections", "Preferences names the section, not the id");
 const addItem = registered.menus.get("com.safelight.collections.add");
 const removeItem = registered.menus.get("com.safelight.collections.remove");
 assert.ok(addItem && removeItem, "both grid menu items registered");
@@ -113,9 +134,10 @@ assert.equal(registered.filter.test(photo("p1")), true);
 assert.equal(removeItem.enabled(["p1"]), false);
 assert.equal(removeItem.label(["p1"]), "Remove from collection");
 
-// "Add to collection…" opens the (unmounted) panel.
+// "Add to collection…" opens the chooser over the window, never the panel.
 addItem.onClick(["p2"]);
-assert.deepEqual(dockToggles, ["com.safelight.collections.panel"]);
+assert.equal(dialogs.length, 1, "the chooser is mounted through core's dialogue host");
+assert.deepEqual(dockToggles, [], "the panel is left as it was");
 
 // B with nothing selected: safe no-op, nothing created.
 registered.key.handler();
@@ -124,7 +146,7 @@ assert.equal(settingsMap.has("data"), false, "no-op writes nothing");
 // Select p1 → B creates the Quick Collection and adds it, and says so.
 targets = ["p1"];
 registered.key.handler();
-assert.deepEqual(notices, ['Added 1 to "Quick Collection"']);
+assert.deepEqual(notices, ['Added 1 to “Quick Collection”']);
 await sleep(400);
 let file = settingsMap.get("data");
 const quick = file.collections.find((c) => c.name === "Quick Collection");
