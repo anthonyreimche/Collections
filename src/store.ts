@@ -364,7 +364,7 @@ export function dismissCollection(): void {
 
 export function createRegular(name?: string): string {
   const { collections } = cs.getState();
-  const entry = createCollection(collections, "collection", name ?? "New Collection", crypto.randomUUID());
+  const entry = createCollection(collections, "collection", name ?? api.i18n.t("New Collection"), crypto.randomUUID());
   collections.push(entry);
   cs.setState({ editingId: name === undefined ? entry.id : null });
   persist();
@@ -391,18 +391,18 @@ export function saveSmart(
   const cloned = rules.map((r) => ({ ...r }));
   const ctx = ruleContext();
   for (const rule of cloned) {
-    const problem = ruleProblem(rule, ctx);
+    const problem = ruleProblem(rule, ctx, api.i18n.t);
     if (problem !== null) return { ok: false, reason: problem };
   }
 
   if (id === null) {
-    const problem = nameProblem(collections, clean);
+    const problem = nameProblem(collections, clean, undefined, api.i18n.t);
     if (problem !== null) return { ok: false, reason: problem };
     collections.push({ id: crypto.randomUUID(), name: clean, kind: "smart", match, rules: cloned });
   } else {
     const target = byId(id);
-    if (!target || target.kind !== "smart") return { ok: false, reason: "Collection no longer exists" };
-    const renamed: RenameResult = renameCollection(collections, id, clean);
+    if (!target || target.kind !== "smart") return { ok: false, reason: api.i18n.t("Collection no longer exists") };
+    const renamed: RenameResult = renameCollection(collections, id, clean, api.i18n.t);
     if (!renamed.ok) return renamed;
     target.match = match;
     target.rules = cloned;
@@ -417,14 +417,14 @@ export function saveSmart(
  *  its old name, so a warning (which stays until dismissed) would outlive it. */
 export function renameAction(id: string, name: string): RenameResult {
   const before = byId(id)?.name;
-  const result = renameCollection(cs.getState().collections, id, name);
+  const result = renameCollection(cs.getState().collections, id, name, api.i18n.t);
   if (result.ok) {
     cs.setState({ editingId: null });
     persist();
     bump();
   } else {
-    const kept = before === undefined ? "" : `, so “${before}” kept its name`;
-    api.ui.notify({ message: `${result.reason}${kept}`, tone: "info" });
+    const message = before === undefined ? result.reason : api.i18n.t("{reason}, so “{name}” kept its name", { reason: result.reason, name: before });
+    api.ui.notify({ message, tone: "info" });
   }
   return result;
 }
@@ -454,9 +454,9 @@ export async function confirmDeleteAction(id: string): Promise<void> {
   const c = byId(id);
   if (!c) return;
   const ok = await api.ui.confirmDialog({
-    title: "Delete collection",
-    message: `Delete “${c.name}”? Its photos stay in the catalogue. This can't be undone.`,
-    confirmLabel: "Delete",
+    title: api.i18n.t("Delete collection"),
+    message: api.i18n.t("Delete “{name}”? Its photos stay in the catalogue. This can't be undone.", { name: c.name }),
+    confirmLabel: api.i18n.t("Delete"),
     variant: "danger",
   });
   if (ok) deleteAction(id);
@@ -474,7 +474,7 @@ export function addPhotosTo(collectionId: string, photoIds: string[]): void {
   const c = byId(collectionId);
   if (c?.kind !== "collection" || photoIds.length === 0) return;
   const added = addMembers(c, photoIds);
-  api.ui.notify(added > 0 ? `Added ${added} to “${c.name}”` : `Already in “${c.name}”`);
+  api.ui.notify(added > 0 ? api.i18n.t("Added {count} to “{name}”", { count: added, name: c.name }) : api.i18n.t("Already in “{name}”", { name: c.name }));
   if (added > 0) {
     persist();
     bump();
@@ -527,7 +527,7 @@ export function removePhotosFrom(collectionId: string, photoIds: string[]): void
   if (c?.kind !== "collection" || photoIds.length === 0) return;
   const removed = removeMembers(c, photoIds);
   if (removed > 0) {
-    api.ui.notify(`Removed ${removed} from “${c.name}”`);
+    api.ui.notify(api.i18n.t("Removed {count} from “{name}”", { count: removed, name: c.name }));
     persist();
     bump();
   }
@@ -541,7 +541,7 @@ export function toggleTargetMembership(photoIds: string[]): void {
   let target = byId(cs.getState().targetId);
   if (target?.kind !== "collection") {
     const { collections } = cs.getState();
-    const entry = createCollection(collections, "collection", uniqueName(collections, QUICK_NAME), crypto.randomUUID()) as Collection;
+    const entry = createCollection(collections, "collection", uniqueName(collections, api.i18n.t(QUICK_NAME)), crypto.randomUUID()) as Collection;
     collections.push(entry);
     cs.setState({ targetId: entry.id });
     persistTarget();
@@ -595,7 +595,7 @@ export function openAddTo(photoIds: string[], Chooser: ComponentType<AddToDialog
 /** The chooser's New collection row: a taken name is refused as rename and
  *  Save refuse it, never quietly suffixed. */
 export function createAndAddTo(name: string, photoIds: string[]): RenameResult {
-  const problem = nameProblem(cs.getState().collections, name);
+  const problem = nameProblem(cs.getState().collections, name, undefined, api.i18n.t);
   if (problem !== null) return { ok: false, reason: problem };
   addPhotosTo(createRegular(name.trim()), photoIds);
   return { ok: true };

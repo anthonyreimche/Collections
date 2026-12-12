@@ -31,9 +31,13 @@ A smart collection is a saved query: photos match its rules live, nothing is sto
 - **Fields** — rating, flag, colour label, keyword, filename, folder, file type (including a `RAW` group), capture and import dates (last N days, before/after, between), camera, lens, ISO, focal length, aperture, shutter speed, orientation, GPS presence, and virtual copies.
 - Rules written by a newer version of the extension are kept and shown as unsupported rather than discarded, so files round-trip safely between versions. Here they match no photos, so under *Match all* the collection shows nothing until the rule is removed or the extension updated.
 
+## Languages
+
+From 1.1.0, on Safelight 3.2.11 or newer, the panel, its dialogues, its notices, the grid menu's items and Preferences ▸ Collections follow Safelight's language: English, French, German, Simplified Chinese and Traditional Chinese. The translations are in `locales/`, keyed by the English text. Collection names stay as you typed them; a new collection or the Quick Collection takes its name in the language in use when it's made.
+
 ## Development
 
-Needs Safelight 3.2.9: `api.library.shutterSeconds` reads each photo's shutter speed for the shutter-speed rule, `api.library.photoDrag` takes photos dragged from the grid, `api.ui.openDialog` mounts the Add to collection chooser over the window, the panel's rows are core's `ui.List` and `ui.ListRow`, the dialogues use core's `api.components.Dialog`, `ui.Checkbox` and `ui.Text`, and the type takes core's `ui.tokens.textSm`.
+Needs Safelight 3.2.11 (`api.i18n`, for the languages). From 3.2.9: `api.library.shutterSeconds` reads each photo's shutter speed for the shutter-speed rule, `api.library.photoDrag` takes photos dragged from the grid, `api.ui.openDialog` mounts the Add to collection chooser over the window, the panel's rows are core's `ui.List` and `ui.ListRow`, the dialogues use core's `api.components.Dialog`, `ui.Checkbox` and `ui.Text`, and the type takes core's `ui.tokens.textSm`.
 
 ```
 npm install

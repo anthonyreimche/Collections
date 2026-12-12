@@ -4,6 +4,7 @@
 // Run: node --experimental-strip-types --import ./src/test-support/tsx-loader.mjs src/ui/CollectionsPanel.test.ts
 
 import assert from "node:assert";
+import { english } from "../model/text.ts";
 
 // ── mini zustand, selector-aware like core's stores ─────────────────────────
 
@@ -140,6 +141,7 @@ const fakeApi = {
   },
   components: { ContextMenu, Dialog },
   stores: { useCatalogStore, useUIStore, create: makeStore },
+  i18n: { t: english, useT: () => english },
   library: { photoDrag: { read: () => null, has: () => false }, shutterSeconds: () => null },
   catalog: { targetIds: () => [] },
   dock: { isPanelOpen: () => panelOpen },

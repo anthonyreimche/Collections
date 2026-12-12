@@ -68,7 +68,7 @@ export function activate(api: SafelightAPI): void {
   api.registerGridMenuItem({
     id: `${ID}.add`,
     order: 13,
-    label: (ids) => (ids.length > 1 ? `Add to collection… (${ids.length})` : "Add to collection…"),
+    label: (ids) => (ids.length > 1 ? api.i18n.t("Add to collection… ({count})", { count: ids.length }) : api.i18n.t("Add to collection…")),
     onClick: (ids) => openAddTo(ids, AddToDialog),
   });
 
@@ -84,8 +84,10 @@ export function activate(api: SafelightAPI): void {
     order: 14,
     label: (ids) => {
       const active = activeRegular();
-      if (!active) return "Remove from collection";
-      return ids.length > 1 ? `Remove from “${active.name}” (${ids.length})` : `Remove from “${active.name}”`;
+      if (!active) return api.i18n.t("Remove from collection");
+      return ids.length > 1
+        ? api.i18n.t("Remove from “{name}” ({count})", { name: active.name, count: ids.length })
+        : api.i18n.t("Remove from “{name}”", { name: active.name });
     },
     enabled: (ids) => {
       const active = activeRegular();

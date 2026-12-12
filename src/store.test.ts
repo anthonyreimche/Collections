@@ -42,6 +42,7 @@ import {
   toggleTargetMembership,
 } from "./store.ts";
 import type { Collection, SmartCollection } from "./model/types.ts";
+import { english } from "./model/text.ts";
 
 // ── mini zustand ─────────────────────────────────────────────────────────────
 
@@ -158,6 +159,7 @@ initRuntime({
     },
   } as never,
   stores: { useCatalogStore, useUIStore, create: makeStore } as never,
+  i18n: { t: english, useT: () => english } as never,
   dock: {
     togglePanel: (id: string) => dockToggles.push(id),
     isPanelOpen: (id: string) => id === "com.safelight.collections.panel" && panelOpen,

@@ -23,7 +23,8 @@ export function AddToDialog({ photoIds, close }: AddToDialogProps): ReactElement
   const photos = api.stores.useCatalogStore((s) => s.photos);
   const [newName, setNewName] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
-  const t = ui.tokens;
+  const tokens = ui.tokens;
+  const t = api.i18n.useT();
 
   const live = React.useMemo(() => new Set(photos.map((p) => p.id)), [photos]);
   const regulars = React.useMemo(
@@ -43,7 +44,7 @@ export function AddToDialog({ photoIds, close }: AddToDialogProps): ReactElement
 
   return (
     <api.components.Dialog
-      title={`Add ${photoIds.length} ${photoIds.length === 1 ? "photo" : "photos"} to collection`}
+      title={t("Add {count} photos to collection", { count: photoIds.length })}
       width={380}
       onClose={close}
       dismissOnBackdrop={false}
@@ -52,13 +53,13 @@ export function AddToDialog({ photoIds, close }: AddToDialogProps): ReactElement
         <>
           {error && <FooterError message={error} />}
           <ui.Button variant="primary" size="sm" onClick={close}>
-            Done
+            {t("Done")}
           </ui.Button>
         </>
       }
     >
       {regulars.length === 0 && (
-        <p style={{ color: t.textMuted }}>No collections yet</p>
+        <p style={{ color: tokens.textMuted }}>{t("No collections yet")}</p>
       )}
       {regulars.map((c) => (
         <CheckRow key={c.id} c={c} photoIds={photoIds} live={live} />
@@ -70,14 +71,14 @@ export function AddToDialog({ photoIds, close }: AddToDialogProps): ReactElement
             setNewName(v);
             setError(null);
           }}
-          placeholder="New collection…"
-          aria-label="New collection name"
+          placeholder={t("New collection…")}
+          aria-label={t("New collection name")}
           onKeyDown={(e) => {
             if (e.key === "Enter") createAndAdd();
           }}
         />
         <ui.Button variant="secondary" size="sm" onClick={createAndAdd} disabled={newName.trim() === ""}>
-          Create
+          {t("Create")}
         </ui.Button>
       </div>
     </api.components.Dialog>

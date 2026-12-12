@@ -39,6 +39,7 @@ export function CollectionsPanel(): ReactElement {
   const dialog = cs((s) => s.dialog);
   const photos = api.stores.useCatalogStore((s) => s.photos);
   const { menu, openMenu } = useMenu();
+  const t = api.i18n.useT();
   React.useEffect(panelMounted, []);
 
   const live = React.useMemo(() => new Set(photos.map((p) => p.id)), [photos]);
@@ -66,9 +67,9 @@ export function CollectionsPanel(): ReactElement {
   return (
     <div className={CLASS.panel}>
       {visible.length === 0 ? (
-        <p className={CLASS.empty}>No collections</p>
+        <p className={CLASS.empty}>{t("No collections")}</p>
       ) : (
-        <ui.List ariaLabel="Collections">
+        <ui.List ariaLabel={t("Collections")}>
           {visible.map((c) => (
             <Row
               key={c.id}
@@ -87,32 +88,32 @@ export function CollectionsPanel(): ReactElement {
         <ui.Button
           variant="ghost"
           size="sm"
-          title="New collection. Add photos by right-click, drag-and-drop, or B for the target collection"
+          title={t("New collection. Add photos by right-click, drag-and-drop, or B for the target collection")}
           onClick={() => createRegular()}
         >
           <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-            {plusIcon(10)} Collection
+            {plusIcon(10)} {t("Collection")}
           </span>
         </ui.Button>
         <ui.Button
           variant="ghost"
           size="sm"
-          title="New smart collection: photos that match rules"
+          title={t("New smart collection: photos that match rules")}
           onClick={() => createSmart()}
         >
           <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-            {plusIcon(10)} Smart
+            {plusIcon(10)} {t("Smart")}
           </span>
         </ui.Button>
         {hidden.length > 0 && (
           <ui.Button
             variant="ghost"
             size="sm"
-            title="Collections whose photos live in other project folders"
+            title={t("Collections whose photos live in other project folders")}
             onClick={toggleShowUnrelated}
             className={CLASS.otherProjects}
           >
-            <span>{showUnrelated ? "Hide other projects" : `Show ${hidden.length} from other projects`}</span>
+            <span>{showUnrelated ? t("Hide other projects") : t("Show {count} from other projects", { count: hidden.length })}</span>
           </ui.Button>
         )}
       </div>
@@ -143,23 +144,24 @@ function Row({ c, active, isTarget, unrelated, count, openMenu }: RowProps): Rea
   // marks itself as owning its keys, as core's keyboard editors do; under the
   // pointer it leaves the photo shortcuts (rating, flags, B) to core.
   const [keyboardFocus, setKeyboardFocus] = React.useState(false);
-  const t = ui.tokens;
+  const tokens = ui.tokens;
+  const t = api.i18n.useT();
 
   const menuItems = (): ContextMenuItem[] => {
     const items: ContextMenuItem[] = [
-      { label: "Rename", onClick: () => setEditing(c.id) },
-      { label: "Duplicate", onClick: () => duplicateAction(c.id) },
+      { label: t("Rename"), onClick: () => setEditing(c.id) },
+      { label: t("Duplicate"), onClick: () => duplicateAction(c.id) },
     ];
     if (c.kind === "collection") {
       items.push(
         isTarget
-          ? { label: "Unset as target collection", onClick: () => setTarget(null) }
-          : { label: "Set as target collection", onClick: () => setTarget(c.id) },
+          ? { label: t("Unset as target collection"), onClick: () => setTarget(null) }
+          : { label: t("Set as target collection"), onClick: () => setTarget(c.id) },
       );
     } else {
-      items.push({ label: "Edit rules…", onClick: () => editSmart(c.id) });
+      items.push({ label: t("Edit rules…"), onClick: () => editSmart(c.id) });
     }
-    items.push({ label: "Delete…", danger: true, onClick: () => void confirmDeleteAction(c.id) });
+    items.push({ label: t("Delete…"), danger: true, onClick: () => void confirmDeleteAction(c.id) });
     return items;
   };
 
@@ -169,14 +171,14 @@ function Row({ c, active, isTarget, unrelated, count, openMenu }: RowProps): Rea
     <ui.ListRow
       label={c.name}
       leading={
-        <span style={{ display: "flex", color: active ? (accentIcon ? t.accent : undefined) : t.textMuted }}>
+        <span style={{ display: "flex", color: active ? (accentIcon ? tokens.accent : undefined) : tokens.textMuted }}>
           {c.kind === "smart" ? smartIcon(12) : collectionIcon(12)}
         </span>
       }
       detail={
         <>
           {isTarget && (
-            <span title="Target collection (B adds here)" style={{ display: "inline-flex" }}>
+            <span title={t("Target collection (B adds here)")} style={{ display: "inline-flex" }}>
               <ui.Badge>+</ui.Badge>
             </span>
           )}

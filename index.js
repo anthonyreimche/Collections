@@ -369,6 +369,10 @@ function sanitizeFile(raw) {
 	};
 }
 //#endregion
+//#region src/model/text.ts
+/** The English itself, its `{name}` placeholders filled. */
+const english = (key, values) => key.replace(/\{(\w+)\}/g, (token, name) => values?.[name] === void 0 ? token : String(values[name]));
+//#endregion
 //#region src/model/rules.ts
 /** Compile a rule list. An empty list matches everything. */
 function compileRules(rules, match, ctx) {
@@ -402,27 +406,31 @@ function compileRule(rule, ctx) {
 }
 /** Why a known rule matches nothing because of its values, or null. The editor
 *  refuses to save such a rule; a rule from a newer version is left alone. */
-function ruleProblem(rule, ctx) {
+function ruleProblem(rule, ctx, t = english) {
 	const def = fieldDef(rule.field);
 	const opDef = def?.ops.find((o) => o.op === rule.op);
 	if (!def || !opDef) return null;
+	const field = t(def.label);
 	const slots = [rule.value ?? "", rule.value2 ?? ""].slice(0, opDef.values);
 	for (const v of slots) {
-		if (v.trim() === "" && def.field !== "folder") return `${def.label} needs a value`;
-		const expected = unreadable(def, rule.op, v, ctx);
-		if (expected !== null) return `${def.label}: “${v.trim()}” isn't ${expected}`;
+		if (v.trim() === "" && def.field !== "folder") return t("{field} needs a value", { field });
+		const unread = unreadable(def, rule.op, v, ctx);
+		if (unread !== null) return t(unread, {
+			field,
+			value: v.trim()
+		});
 	}
-	if (compileRule(rule, ctx) === never) return `${def.label}: the first value is above the second`;
+	if (compileRule(rule, ctx) === never) return t("{field}: the first value is above the second", { field });
 	return null;
 }
-/** What a value slot should hold, when its text isn't that. */
+/** Why a value slot's text isn't what the slot should hold, or null. */
 function unreadable(def, op, v, ctx) {
 	const { field, kind } = def;
-	if (field === "shutter") return ctx.shutterSeconds({ shutterSpeed: v }) === null ? "a shutter speed" : null;
-	if (kind === "number") return Number.isNaN(Number(v)) ? "a number" : null;
-	if (kind === "date" && (op === "lastdays" || op === "notlastdays")) return Number.isFinite(Number(v)) ? null : "a number of days";
-	if (kind === "date") return parseDay(v) === null ? "a date (YYYY-MM-DD)" : null;
-	if (kind === "enum") return def.options?.some((o) => o.value === v) ? null : "one of the choices";
+	if (field === "shutter") return ctx.shutterSeconds({ shutterSpeed: v }) === null ? "{field}: “{value}” isn't a shutter speed" : null;
+	if (kind === "number") return Number.isNaN(Number(v)) ? "{field}: “{value}” isn't a number" : null;
+	if (kind === "date" && (op === "lastdays" || op === "notlastdays")) return Number.isFinite(Number(v)) ? null : "{field}: “{value}” isn't a number of days";
+	if (kind === "date") return parseDay(v) === null ? "{field}: “{value}” isn't a date (YYYY-MM-DD)" : null;
+	if (kind === "enum") return def.options?.some((o) => o.value === v) ? null : "{field}: “{value}” isn't one of the choices";
 	return null;
 }
 /** Strict local "YYYY-MM-DD" → ms at that day's 00:00, or null. */
@@ -672,19 +680,19 @@ function createCollection(list, kind, baseName, id) {
 }
 /** Why `name` can't be given to a collection (`exceptId`, when renaming one),
 *  or null when it can. The same rule holds wherever a name is typed. */
-function nameProblem(list, name, exceptId) {
+function nameProblem(list, name, exceptId, t = english) {
 	const clean = name.trim();
-	if (clean === "") return "Name can't be empty";
+	if (clean === "") return t("Name can't be empty");
 	const clash = list.find((c) => c.id !== exceptId && nameKey(c.name) === nameKey(clean));
-	return clash ? `“${clash.name}” already exists` : null;
+	return clash ? t("“{name}” already exists", { name: clash.name }) : null;
 }
-function renameCollection(list, id, name) {
+function renameCollection(list, id, name, t = english) {
 	const target = list.find((c) => c.id === id);
 	if (!target) return {
 		ok: false,
-		reason: "Collection no longer exists"
+		reason: t("Collection no longer exists")
 	};
-	const problem = nameProblem(list, name, id);
+	const problem = nameProblem(list, name, id, t);
 	if (problem !== null) return {
 		ok: false,
 		reason: problem
@@ -757,10 +765,13 @@ function resolveCount(c, liveIds, smartCount) {
 }
 /** A count as the panel and the chooser show it: a `*` when members live in
 *  other projects, with the split in the tooltip. */
-function countLabel(count) {
+function countLabel(count, t = english) {
 	return count.elsewhere > 0 ? {
 		text: `${count.shown}*`,
-		title: `${count.shown} here · ${count.elsewhere} in other projects`
+		title: t("{shown} here · {elsewhere} in other projects", {
+			shown: count.shown,
+			elsewhere: count.elsewhere
+		})
 	} : {
 		text: String(count.shown),
 		title: void 0
@@ -1042,7 +1053,7 @@ function dismissCollection() {
 }
 function createRegular(name) {
 	const { collections } = cs.getState();
-	const entry = createCollection(collections, "collection", name ?? "New Collection", crypto.randomUUID());
+	const entry = createCollection(collections, "collection", name ?? api.i18n.t("New Collection"), crypto.randomUUID());
 	collections.push(entry);
 	cs.setState({ editingId: name === void 0 ? entry.id : null });
 	persist();
@@ -1067,14 +1078,14 @@ function saveSmart(id, name, match, rules) {
 	const cloned = rules.map((r) => ({ ...r }));
 	const ctx = ruleContext();
 	for (const rule of cloned) {
-		const problem = ruleProblem(rule, ctx);
+		const problem = ruleProblem(rule, ctx, api.i18n.t);
 		if (problem !== null) return {
 			ok: false,
 			reason: problem
 		};
 	}
 	if (id === null) {
-		const problem = nameProblem(collections, clean);
+		const problem = nameProblem(collections, clean, void 0, api.i18n.t);
 		if (problem !== null) return {
 			ok: false,
 			reason: problem
@@ -1090,9 +1101,9 @@ function saveSmart(id, name, match, rules) {
 		const target = byId(id);
 		if (!target || target.kind !== "smart") return {
 			ok: false,
-			reason: "Collection no longer exists"
+			reason: api.i18n.t("Collection no longer exists")
 		};
-		const renamed = renameCollection(collections, id, clean);
+		const renamed = renameCollection(collections, id, clean, api.i18n.t);
 		if (!renamed.ok) return renamed;
 		target.match = match;
 		target.rules = cloned;
@@ -1106,15 +1117,18 @@ function saveSmart(id, name, match, rules) {
 *  its old name, so a warning (which stays until dismissed) would outlive it. */
 function renameAction(id, name) {
 	const before = byId(id)?.name;
-	const result = renameCollection(cs.getState().collections, id, name);
+	const result = renameCollection(cs.getState().collections, id, name, api.i18n.t);
 	if (result.ok) {
 		cs.setState({ editingId: null });
 		persist();
 		bump();
 	} else {
-		const kept = before === void 0 ? "" : `, so “${before}” kept its name`;
+		const message = before === void 0 ? result.reason : api.i18n.t("{reason}, so “{name}” kept its name", {
+			reason: result.reason,
+			name: before
+		});
 		api.ui.notify({
-			message: `${result.reason}${kept}`,
+			message,
 			tone: "info"
 		});
 	}
@@ -1143,9 +1157,9 @@ async function confirmDeleteAction(id) {
 	const c = byId(id);
 	if (!c) return;
 	if (await api.ui.confirmDialog({
-		title: "Delete collection",
-		message: `Delete “${c.name}”? Its photos stay in the catalogue. This can't be undone.`,
-		confirmLabel: "Delete",
+		title: api.i18n.t("Delete collection"),
+		message: api.i18n.t("Delete “{name}”? Its photos stay in the catalogue. This can't be undone.", { name: c.name }),
+		confirmLabel: api.i18n.t("Delete"),
 		variant: "danger"
 	})) deleteAction(id);
 }
@@ -1158,7 +1172,10 @@ function addPhotosTo(collectionId, photoIds) {
 	const c = byId(collectionId);
 	if (c?.kind !== "collection" || photoIds.length === 0) return;
 	const added = addMembers(c, photoIds);
-	api.ui.notify(added > 0 ? `Added ${added} to “${c.name}”` : `Already in “${c.name}”`);
+	api.ui.notify(added > 0 ? api.i18n.t("Added {count} to “{name}”", {
+		count: added,
+		name: c.name
+	}) : api.i18n.t("Already in “{name}”", { name: c.name }));
 	if (added > 0) {
 		persist();
 		bump();
@@ -1203,7 +1220,10 @@ function removePhotosFrom(collectionId, photoIds) {
 	if (c?.kind !== "collection" || photoIds.length === 0) return;
 	const removed = removeMembers(c, photoIds);
 	if (removed > 0) {
-		api.ui.notify(`Removed ${removed} from “${c.name}”`);
+		api.ui.notify(api.i18n.t("Removed {count} from “{name}”", {
+			count: removed,
+			name: c.name
+		}));
 		persist();
 		bump();
 	}
@@ -1216,7 +1236,7 @@ function toggleTargetMembership(photoIds) {
 	let target = byId(cs.getState().targetId);
 	if (target?.kind !== "collection") {
 		const { collections } = cs.getState();
-		const entry = createCollection(collections, "collection", uniqueName(collections, QUICK_NAME), crypto.randomUUID());
+		const entry = createCollection(collections, "collection", uniqueName(collections, api.i18n.t(QUICK_NAME)), crypto.randomUUID());
 		collections.push(entry);
 		cs.setState({ targetId: entry.id });
 		persistTarget();
@@ -1262,7 +1282,7 @@ function openAddTo(photoIds, Chooser) {
 /** The chooser's New collection row: a taken name is refused as rename and
 *  Save refuse it, never quietly suffixed. */
 function createAndAddTo(name, photoIds) {
-	const problem = nameProblem(cs.getState().collections, name);
+	const problem = nameProblem(cs.getState().collections, name, void 0, api.i18n.t);
 	if (problem !== null) return {
 		ok: false,
 		reason: problem
@@ -1330,7 +1350,7 @@ function collectionsCss(t) {
 //#endregion
 //#region src/ui/CountText.tsx
 function CountText({ count }) {
-	const label = countLabel(count);
+	const label = countLabel(count, api.i18n.useT());
 	return /* @__PURE__ */ React.createElement("span", {
 		className: CLASS.count,
 		title: label.title
@@ -1354,7 +1374,8 @@ function AddToDialog({ photoIds, close }) {
 	const photos = api.stores.useCatalogStore((s) => s.photos);
 	const [newName, setNewName] = React.useState("");
 	const [error, setError] = React.useState(null);
-	const t = ui.tokens;
+	const tokens = ui.tokens;
+	const t = api.i18n.useT();
 	const live = React.useMemo(() => new Set(photos.map((p) => p.id)), [photos]);
 	const regulars = React.useMemo(() => sortedCollections(cs.getState().collections).filter((c) => c.kind === "collection"), [revision]);
 	const createAndAdd = () => {
@@ -1364,7 +1385,7 @@ function AddToDialog({ photoIds, close }) {
 		else setError(result.reason);
 	};
 	return /* @__PURE__ */ React.createElement(api.components.Dialog, {
-		title: `Add ${photoIds.length} ${photoIds.length === 1 ? "photo" : "photos"} to collection`,
+		title: t("Add {count} photos to collection", { count: photoIds.length }),
 		width: 380,
 		onClose: close,
 		dismissOnBackdrop: false,
@@ -1373,8 +1394,8 @@ function AddToDialog({ photoIds, close }) {
 			variant: "primary",
 			size: "sm",
 			onClick: close
-		}, "Done"))
-	}, regulars.length === 0 && /* @__PURE__ */ React.createElement("p", { style: { color: t.textMuted } }, "No collections yet"), regulars.map((c) => /* @__PURE__ */ React.createElement(CheckRow, {
+		}, t("Done")))
+	}, regulars.length === 0 && /* @__PURE__ */ React.createElement("p", { style: { color: tokens.textMuted } }, t("No collections yet")), regulars.map((c) => /* @__PURE__ */ React.createElement(CheckRow, {
 		key: c.id,
 		c,
 		photoIds,
@@ -1390,8 +1411,8 @@ function AddToDialog({ photoIds, close }) {
 			setNewName(v);
 			setError(null);
 		},
-		placeholder: "New collection…",
-		"aria-label": "New collection name",
+		placeholder: t("New collection…"),
+		"aria-label": t("New collection name"),
 		onKeyDown: (e) => {
 			if (e.key === "Enter") createAndAdd();
 		}
@@ -1400,7 +1421,7 @@ function AddToDialog({ photoIds, close }) {
 		size: "sm",
 		onClick: createAndAdd,
 		disabled: newName.trim() === ""
-	}, "Create")));
+	}, t("Create"))));
 }
 function CheckRow({ c, photoIds, live }) {
 	const members = new Set(c.memberIds);
@@ -1550,7 +1571,8 @@ function SmartEditor({ collectionId }) {
 	const [rules, setRules] = React.useState(existing && existing.rules.length > 0 ? existing.rules.map((r) => ({ ...r })) : [{ ...STARTER_RULE }]);
 	const [error, setError] = React.useState(null);
 	const photos = api.stores.useCatalogStore((s) => s.photos);
-	const t = ui.tokens;
+	const tokens = ui.tokens;
+	const t = api.i18n.useT();
 	const matchCount = React.useMemo(() => photos.filter(compileRules(rules, match, ruleContext())).length, [
 		rules,
 		match,
@@ -1570,10 +1592,10 @@ function SmartEditor({ collectionId }) {
 	};
 	const save = () => {
 		const result = saveSmart(collectionId, name, match, rules);
-		if (!result.ok) setError(result.reason ?? "Couldn't save");
+		if (!result.ok) setError(result.reason ?? t("Couldn't save"));
 	};
 	return /* @__PURE__ */ React.createElement(api.components.Dialog, {
-		title: collectionId === null ? "New smart collection" : "Edit smart collection",
+		title: collectionId === null ? t("New smart collection") : t("Edit smart collection"),
 		width: 560,
 		onClose: closeDialog,
 		onSubmit: save,
@@ -1583,35 +1605,38 @@ function SmartEditor({ collectionId }) {
 			className: error ? void 0 : CLASS.footerLead,
 			style: {
 				alignSelf: "center",
-				color: t.textMuted
+				color: tokens.textMuted
 			}
-		}, "Matches ", matchCount, " of ", photos.length, " photos"), /* @__PURE__ */ React.createElement(ui.Button, {
+		}, t("Matches {matched} of {count} photos", {
+			matched: matchCount,
+			count: photos.length
+		})), /* @__PURE__ */ React.createElement(ui.Button, {
 			variant: "ghost",
 			size: "sm",
 			onClick: closeDialog
-		}, "Cancel"), /* @__PURE__ */ React.createElement(ui.Button, {
+		}, t("Cancel")), /* @__PURE__ */ React.createElement(ui.Button, {
 			variant: "primary",
 			size: "sm",
 			onClick: save
-		}, "Save"))
+		}, t("Save")))
 	}, /* @__PURE__ */ React.createElement(ui.TextInput, {
 		value: name,
 		onChange: (v) => {
 			setName(v);
 			setError(null);
 		},
-		placeholder: "Smart collection name"
+		placeholder: t("Smart collection name")
 	}), /* @__PURE__ */ React.createElement("div", { style: { width: 170 } }, /* @__PURE__ */ React.createElement(ui.Select, {
 		value: match,
 		onChange: (v) => setMatch(v === "any" ? "any" : "all"),
 		options: [{
 			value: "all",
-			label: "Match all rules"
+			label: t("Match all rules")
 		}, {
 			value: "any",
-			label: "Match any rule"
+			label: t("Match any rule")
 		}],
-		ariaLabel: "Rule matching"
+		ariaLabel: t("Rule matching")
 	})), rules.map((rule, i) => /* @__PURE__ */ React.createElement(RuleRow, {
 		key: i,
 		rule,
@@ -1621,21 +1646,25 @@ function SmartEditor({ collectionId }) {
 		variant: "ghost",
 		size: "sm",
 		onClick: () => changeRules([...rules, { ...STARTER_RULE }]),
-		title: "Add rule"
+		title: t("Add rule")
 	}, /* @__PURE__ */ React.createElement("span", { style: {
 		display: "inline-flex",
 		alignItems: "center",
 		gap: 4
-	} }, plusIcon(10), " Add rule"))));
+	} }, plusIcon(10), " ", t("Add rule")))));
 }
 function RuleRow({ rule, onChange, onRemove }) {
-	const t = ui.tokens;
+	const tokens = ui.tokens;
+	const t = api.i18n.useT();
 	const def = fieldDef(rule.field);
 	const opDef = def?.ops.find((o) => o.op === rule.op);
 	if (!def || !opDef) return /* @__PURE__ */ React.createElement("div", {
 		className: CLASS.ruleRow,
-		style: { color: t.textMuted }
-	}, /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }, "Unsupported rule (", rule.field, " ", rule.op, ") — kept, but matches nothing here."), onRemove && /* @__PURE__ */ React.createElement(RemoveButton, { onRemove }));
+		style: { color: tokens.textMuted }
+	}, /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }, t("Unsupported rule ({field} {op}) — kept, but matches nothing here.", {
+		field: rule.field,
+		op: rule.op
+	})), onRemove && /* @__PURE__ */ React.createElement(RemoveButton, { onRemove }));
 	const changeField = (field) => {
 		const nextDef = fieldDef(field);
 		if (nextDef) onChange(freshRule(nextDef));
@@ -1661,8 +1690,11 @@ function RuleRow({ rule, onChange, onRemove }) {
 				...rule,
 				[key]: v
 			}),
-			options: def.options,
-			ariaLabel: `${def.label} value`
+			options: def.options.map((o) => ({
+				value: o.value,
+				label: t(o.label)
+			})),
+			ariaLabel: t("{field} value", { field: t(def.label) })
 		}));
 		const hint = valueHint(def, rule.op);
 		return /* @__PURE__ */ React.createElement("div", { className: CLASS.ruleValue }, /* @__PURE__ */ React.createElement(ui.TextInput, {
@@ -1671,9 +1703,9 @@ function RuleRow({ rule, onChange, onRemove }) {
 				...rule,
 				[key]: v
 			}),
-			placeholder: hint.placeholder,
-			title: hint.title,
-			"aria-label": `${def.label} value`
+			placeholder: t(hint.placeholder),
+			title: hint.title && t(hint.title),
+			"aria-label": t("{field} value", { field: t(def.label) })
 		}));
 	};
 	return /* @__PURE__ */ React.createElement("div", { className: CLASS.ruleRow }, /* @__PURE__ */ React.createElement("div", { className: CLASS.ruleChoice }, /* @__PURE__ */ React.createElement(ui.Select, {
@@ -1681,26 +1713,27 @@ function RuleRow({ rule, onChange, onRemove }) {
 		onChange: changeField,
 		options: FIELD_DEFS.map((d) => ({
 			value: d.field,
-			label: d.label
+			label: t(d.label)
 		})),
-		ariaLabel: "Rule field"
+		ariaLabel: t("Rule field")
 	})), /* @__PURE__ */ React.createElement("div", { className: CLASS.ruleOp }, /* @__PURE__ */ React.createElement(ui.Select, {
 		value: rule.op,
 		onChange: changeOp,
 		options: def.ops.map((o) => ({
 			value: o.op,
-			label: o.label
+			label: t(o.label)
 		})),
-		ariaLabel: "Rule operator"
-	})), /* @__PURE__ */ React.createElement("div", { className: CLASS.ruleValues }, opDef.values >= 1 && valueSlot(1), opDef.values === 2 && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { style: { color: t.textMuted } }, "and"), valueSlot(2))), /* @__PURE__ */ React.createElement("span", { style: { marginLeft: "auto" } }, onRemove && /* @__PURE__ */ React.createElement(RemoveButton, { onRemove })));
+		ariaLabel: t("Rule operator")
+	})), /* @__PURE__ */ React.createElement("div", { className: CLASS.ruleValues }, opDef.values >= 1 && valueSlot(1), opDef.values === 2 && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { style: { color: tokens.textMuted } }, t("and")), valueSlot(2))), /* @__PURE__ */ React.createElement("span", { style: { marginLeft: "auto" } }, onRemove && /* @__PURE__ */ React.createElement(RemoveButton, { onRemove })));
 }
 function RemoveButton({ onRemove }) {
+	const t = api.i18n.useT();
 	return /* @__PURE__ */ React.createElement(ui.Button, {
 		variant: "ghost",
 		size: "sm",
 		className: CLASS.actionDanger,
-		title: "Remove rule",
-		"aria-label": "Remove rule",
+		title: t("Remove rule"),
+		"aria-label": t("Remove rule"),
 		onClick: onRemove
 	}, "×");
 }
@@ -1714,6 +1747,7 @@ function CollectionsPanel() {
 	const dialog = cs((s) => s.dialog);
 	const photos = api.stores.useCatalogStore((s) => s.photos);
 	const { menu, openMenu } = useMenu();
+	const t = api.i18n.useT();
 	React.useEffect(panelMounted, []);
 	const live = React.useMemo(() => new Set(photos.map((p) => p.id)), [photos]);
 	const counts = React.useMemo(() => {
@@ -1729,7 +1763,7 @@ function CollectionsPanel() {
 	const sorted = React.useMemo(() => sortedCollections(cs.getState().collections), [revision]);
 	const hidden = sorted.filter((c) => !isRelevant(c, live));
 	const visible = showUnrelated ? sorted : sorted.filter((c) => isRelevant(c, live));
-	return /* @__PURE__ */ React.createElement("div", { className: CLASS.panel }, visible.length === 0 ? /* @__PURE__ */ React.createElement("p", { className: CLASS.empty }, "No collections") : /* @__PURE__ */ React.createElement(ui.List, { ariaLabel: "Collections" }, visible.map((c) => /* @__PURE__ */ React.createElement(Row, {
+	return /* @__PURE__ */ React.createElement("div", { className: CLASS.panel }, visible.length === 0 ? /* @__PURE__ */ React.createElement("p", { className: CLASS.empty }, t("No collections")) : /* @__PURE__ */ React.createElement(ui.List, { ariaLabel: t("Collections") }, visible.map((c) => /* @__PURE__ */ React.createElement(Row, {
 		key: c.id,
 		c,
 		active: activeId === c.id,
@@ -1743,28 +1777,28 @@ function CollectionsPanel() {
 	}))), /* @__PURE__ */ React.createElement("div", { className: CLASS.footer }, /* @__PURE__ */ React.createElement(ui.Button, {
 		variant: "ghost",
 		size: "sm",
-		title: "New collection. Add photos by right-click, drag-and-drop, or B for the target collection",
+		title: t("New collection. Add photos by right-click, drag-and-drop, or B for the target collection"),
 		onClick: () => createRegular()
 	}, /* @__PURE__ */ React.createElement("span", { style: {
 		display: "inline-flex",
 		alignItems: "center",
 		gap: 4
-	} }, plusIcon(10), " Collection")), /* @__PURE__ */ React.createElement(ui.Button, {
+	} }, plusIcon(10), " ", t("Collection"))), /* @__PURE__ */ React.createElement(ui.Button, {
 		variant: "ghost",
 		size: "sm",
-		title: "New smart collection: photos that match rules",
+		title: t("New smart collection: photos that match rules"),
 		onClick: () => createSmart()
 	}, /* @__PURE__ */ React.createElement("span", { style: {
 		display: "inline-flex",
 		alignItems: "center",
 		gap: 4
-	} }, plusIcon(10), " Smart")), hidden.length > 0 && /* @__PURE__ */ React.createElement(ui.Button, {
+	} }, plusIcon(10), " ", t("Smart"))), hidden.length > 0 && /* @__PURE__ */ React.createElement(ui.Button, {
 		variant: "ghost",
 		size: "sm",
-		title: "Collections whose photos live in other project folders",
+		title: t("Collections whose photos live in other project folders"),
 		onClick: toggleShowUnrelated,
 		className: CLASS.otherProjects
-	}, /* @__PURE__ */ React.createElement("span", null, showUnrelated ? "Hide other projects" : `Show ${hidden.length} from other projects`))), menu, dialog.kind === "smartEdit" && /* @__PURE__ */ React.createElement(SmartEditor, {
+	}, /* @__PURE__ */ React.createElement("span", null, showUnrelated ? t("Hide other projects") : t("Show {count} from other projects", { count: hidden.length })))), menu, dialog.kind === "smartEdit" && /* @__PURE__ */ React.createElement(SmartEditor, {
 		key: dialog.collectionId ?? "new",
 		collectionId: dialog.collectionId
 	}));
@@ -1774,28 +1808,29 @@ function Row({ c, active, isTarget, unrelated, count, openMenu }) {
 	const accentIcon = cs((s) => s.shownIcon) === "accent";
 	const [dropHover, setDropHover] = React.useState(false);
 	const [keyboardFocus, setKeyboardFocus] = React.useState(false);
-	const t = ui.tokens;
+	const tokens = ui.tokens;
+	const t = api.i18n.useT();
 	const menuItems = () => {
 		const items = [{
-			label: "Rename",
+			label: t("Rename"),
 			onClick: () => setEditing(c.id)
 		}, {
-			label: "Duplicate",
+			label: t("Duplicate"),
 			onClick: () => duplicateAction(c.id)
 		}];
 		if (c.kind === "collection") items.push(isTarget ? {
-			label: "Unset as target collection",
+			label: t("Unset as target collection"),
 			onClick: () => setTarget(null)
 		} : {
-			label: "Set as target collection",
+			label: t("Set as target collection"),
 			onClick: () => setTarget(c.id)
 		});
 		else items.push({
-			label: "Edit rules…",
+			label: t("Edit rules…"),
 			onClick: () => editSmart(c.id)
 		});
 		items.push({
-			label: "Delete…",
+			label: t("Delete…"),
 			danger: true,
 			onClick: () => void confirmDeleteAction(c.id)
 		});
@@ -1806,10 +1841,10 @@ function Row({ c, active, isTarget, unrelated, count, openMenu }) {
 		label: c.name,
 		leading: /* @__PURE__ */ React.createElement("span", { style: {
 			display: "flex",
-			color: active ? accentIcon ? t.accent : void 0 : t.textMuted
+			color: active ? accentIcon ? tokens.accent : void 0 : tokens.textMuted
 		} }, c.kind === "smart" ? smartIcon(12) : collectionIcon(12)),
 		detail: /* @__PURE__ */ React.createElement(React.Fragment, null, isTarget && /* @__PURE__ */ React.createElement("span", {
-			title: "Target collection (B adds here)",
+			title: t("Target collection (B adds here)"),
 			style: { display: "inline-flex" }
 		}, /* @__PURE__ */ React.createElement(ui.Badge, null, "+")), /* @__PURE__ */ React.createElement(CountText, { count })),
 		selected: active,
@@ -1898,7 +1933,7 @@ function activate(api) {
 	api.registerGridMenuItem({
 		id: `${ID}.add`,
 		order: 13,
-		label: (ids) => ids.length > 1 ? `Add to collection… (${ids.length})` : "Add to collection…",
+		label: (ids) => ids.length > 1 ? api.i18n.t("Add to collection… ({count})", { count: ids.length }) : api.i18n.t("Add to collection…"),
 		onClick: (ids) => openAddTo(ids, AddToDialog)
 	});
 	const activeRegular = () => {
@@ -1911,8 +1946,11 @@ function activate(api) {
 		order: 14,
 		label: (ids) => {
 			const active = activeRegular();
-			if (!active) return "Remove from collection";
-			return ids.length > 1 ? `Remove from “${active.name}” (${ids.length})` : `Remove from “${active.name}”`;
+			if (!active) return api.i18n.t("Remove from collection");
+			return ids.length > 1 ? api.i18n.t("Remove from “{name}” ({count})", {
+				name: active.name,
+				count: ids.length
+			}) : api.i18n.t("Remove from “{name}”", { name: active.name });
 		},
 		enabled: (ids) => {
 			const active = activeRegular();

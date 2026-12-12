@@ -79,6 +79,7 @@ const api = {
   },
   catalog: { targetIds: () => targets },
   stores: { useCatalogStore, useUIStore, create: makeStore },
+  i18n: { t: english, useT: () => english },
   dock: { togglePanel: (id) => dockToggles.push(id) },
   settings: {
     get: (k, fb) => (settingsMap.has(k) ? settingsMap.get(k) : fb),
@@ -97,6 +98,11 @@ const api = {
   unregisterStylesheet: (id) => (registered.unstyled = id),
   registerSettings: (c) => (registered.settings = c),
 };
+
+// core's api.i18n in English: the key, its {placeholders} filled.
+function english(key, values) {
+  return key.replace(/\{(\w+)\}/g, (token, name) => (values?.[name] === undefined ? token : String(values[name])));
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

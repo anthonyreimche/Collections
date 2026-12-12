@@ -2,6 +2,7 @@
 // flat panel has no other disambiguator); mutating ops work in place on the
 // structures the store owns — the store bumps its revision and persists.
 
+import { english, type Translate } from "./text.ts";
 import type { AnyCollection, Collection, CollectionKind, SmartCollection } from "./types.ts";
 
 const nameKey = (name: string) => name.trim().toLowerCase();
@@ -33,17 +34,17 @@ export type RenameResult = { ok: true } | { ok: false; reason: string };
 
 /** Why `name` can't be given to a collection (`exceptId`, when renaming one),
  *  or null when it can. The same rule holds wherever a name is typed. */
-export function nameProblem(list: AnyCollection[], name: string, exceptId?: string): string | null {
+export function nameProblem(list: AnyCollection[], name: string, exceptId?: string, t: Translate = english): string | null {
   const clean = name.trim();
-  if (clean === "") return "Name can't be empty";
+  if (clean === "") return t("Name can't be empty");
   const clash = list.find((c) => c.id !== exceptId && nameKey(c.name) === nameKey(clean));
-  return clash ? `“${clash.name}” already exists` : null;
+  return clash ? t("“{name}” already exists", { name: clash.name }) : null;
 }
 
-export function renameCollection(list: AnyCollection[], id: string, name: string): RenameResult {
+export function renameCollection(list: AnyCollection[], id: string, name: string, t: Translate = english): RenameResult {
   const target = list.find((c) => c.id === id);
-  if (!target) return { ok: false, reason: "Collection no longer exists" };
-  const problem = nameProblem(list, name, id);
+  if (!target) return { ok: false, reason: t("Collection no longer exists") };
+  const problem = nameProblem(list, name, id, t);
   if (problem !== null) return { ok: false, reason: problem };
   target.name = name.trim();
   return { ok: true };
@@ -123,9 +124,9 @@ export function resolveCount(
 
 /** A count as the panel and the chooser show it: a `*` when members live in
  *  other projects, with the split in the tooltip. */
-export function countLabel(count: ResolvedCount): { text: string; title: string | undefined } {
+export function countLabel(count: ResolvedCount, t: Translate = english): { text: string; title: string | undefined } {
   return count.elsewhere > 0
-    ? { text: `${count.shown}*`, title: `${count.shown} here · ${count.elsewhere} in other projects` }
+    ? { text: `${count.shown}*`, title: t("{shown} here · {elsewhere} in other projects", { shown: count.shown, elsewhere: count.elsewhere }) }
     : { text: String(count.shown), title: undefined };
 }
 

@@ -9,6 +9,7 @@
 import type { CatalogPhoto, ExifData } from "../safelight";
 import type { FieldDef, Match, Rule } from "./types.ts";
 import { fieldDef } from "./types.ts";
+import { english, type Translate } from "./text.ts";
 
 export type PhotoPredicate = (p: CatalogPhoto) => boolean;
 
@@ -74,30 +75,31 @@ export function compileRule(rule: Rule, ctx: RuleContext): PhotoPredicate | null
 
 /** Why a known rule matches nothing because of its values, or null. The editor
  *  refuses to save such a rule; a rule from a newer version is left alone. */
-export function ruleProblem(rule: Rule, ctx: RuleContext): string | null {
+export function ruleProblem(rule: Rule, ctx: RuleContext, t: Translate = english): string | null {
   const def = fieldDef(rule.field);
   const opDef = def?.ops.find((o) => o.op === rule.op);
   if (!def || !opDef) return null;
+  const field = t(def.label);
   const slots = [rule.value ?? "", rule.value2 ?? ""].slice(0, opDef.values);
   for (const v of slots) {
-    if (v.trim() === "" && def.field !== "folder") return `${def.label} needs a value`;
-    const expected = unreadable(def, rule.op, v, ctx);
-    if (expected !== null) return `${def.label}: “${v.trim()}” isn't ${expected}`;
+    if (v.trim() === "" && def.field !== "folder") return t("{field} needs a value", { field });
+    const unread = unreadable(def, rule.op, v, ctx);
+    if (unread !== null) return t(unread, { field, value: v.trim() });
   }
-  if (compileRule(rule, ctx) === never) return `${def.label}: the first value is above the second`;
+  if (compileRule(rule, ctx) === never) return t("{field}: the first value is above the second", { field });
   return null;
 }
 
-/** What a value slot should hold, when its text isn't that. */
+/** Why a value slot's text isn't what the slot should hold, or null. */
 function unreadable(def: FieldDef, op: string, v: string, ctx: RuleContext): string | null {
   const { field, kind } = def;
-  if (field === "shutter") return ctx.shutterSeconds({ shutterSpeed: v }) === null ? "a shutter speed" : null;
-  if (kind === "number") return Number.isNaN(Number(v)) ? "a number" : null;
+  if (field === "shutter") return ctx.shutterSeconds({ shutterSpeed: v }) === null ? "{field}: “{value}” isn't a shutter speed" : null;
+  if (kind === "number") return Number.isNaN(Number(v)) ? "{field}: “{value}” isn't a number" : null;
   if (kind === "date" && (op === "lastdays" || op === "notlastdays")) {
-    return Number.isFinite(Number(v)) ? null : "a number of days";
+    return Number.isFinite(Number(v)) ? null : "{field}: “{value}” isn't a number of days";
   }
-  if (kind === "date") return parseDay(v) === null ? "a date (YYYY-MM-DD)" : null;
-  if (kind === "enum") return def.options?.some((o) => o.value === v) ? null : "one of the choices";
+  if (kind === "date") return parseDay(v) === null ? "{field}: “{value}” isn't a date (YYYY-MM-DD)" : null;
+  if (kind === "enum") return def.options?.some((o) => o.value === v) ? null : "{field}: “{value}” isn't one of the choices";
   return null;
 }
 

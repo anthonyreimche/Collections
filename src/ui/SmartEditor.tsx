@@ -42,7 +42,8 @@ export function SmartEditor({ collectionId }: { collectionId: string | null }): 
   );
   const [error, setError] = React.useState<string | null>(null);
   const photos = api.stores.useCatalogStore((s) => s.photos);
-  const t = ui.tokens;
+  const tokens = ui.tokens;
+  const t = api.i18n.useT();
 
   const matchCount = React.useMemo(
     () => photos.filter(compileRules(rules, match, ruleContext())).length,
@@ -66,12 +67,12 @@ export function SmartEditor({ collectionId }: { collectionId: string | null }): 
 
   const save = () => {
     const result = saveSmart(collectionId, name, match, rules);
-    if (!result.ok) setError(result.reason ?? "Couldn't save");
+    if (!result.ok) setError(result.reason ?? t("Couldn't save"));
   };
 
   return (
     <api.components.Dialog
-      title={collectionId === null ? "New smart collection" : "Edit smart collection"}
+      title={collectionId === null ? t("New smart collection") : t("Edit smart collection")}
       width={560}
       onClose={closeDialog}
       onSubmit={save}
@@ -82,15 +83,15 @@ export function SmartEditor({ collectionId }: { collectionId: string | null }): 
           {error && <FooterError message={error} />}
           <span
             className={error ? undefined : CLASS.footerLead}
-            style={{ alignSelf: "center", color: t.textMuted }}
+            style={{ alignSelf: "center", color: tokens.textMuted }}
           >
-            Matches {matchCount} of {photos.length} photos
+            {t("Matches {matched} of {count} photos", { matched: matchCount, count: photos.length })}
           </span>
           <ui.Button variant="ghost" size="sm" onClick={closeDialog}>
-            Cancel
+            {t("Cancel")}
           </ui.Button>
           <ui.Button variant="primary" size="sm" onClick={save}>
-            Save
+            {t("Save")}
           </ui.Button>
         </>
       }
@@ -101,7 +102,7 @@ export function SmartEditor({ collectionId }: { collectionId: string | null }): 
           setName(v);
           setError(null);
         }}
-        placeholder="Smart collection name"
+        placeholder={t("Smart collection name")}
       />
       {/* The kit Select is w-full; the wrapper keeps it from claiming the row. */}
       <div style={{ width: 170 }}>
@@ -109,10 +110,10 @@ export function SmartEditor({ collectionId }: { collectionId: string | null }): 
           value={match}
           onChange={(v) => setMatch(v === "any" ? "any" : "all")}
           options={[
-            { value: "all", label: "Match all rules" },
-            { value: "any", label: "Match any rule" },
+            { value: "all", label: t("Match all rules") },
+            { value: "any", label: t("Match any rule") },
           ]}
-          ariaLabel="Rule matching"
+          ariaLabel={t("Rule matching")}
         />
       </div>
 
@@ -130,9 +131,11 @@ export function SmartEditor({ collectionId }: { collectionId: string | null }): 
           variant="ghost"
           size="sm"
           onClick={() => changeRules([...rules, { ...STARTER_RULE }])}
-          title="Add rule"
+          title={t("Add rule")}
         >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>{plusIcon(10)} Add rule</span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            {plusIcon(10)} {t("Add rule")}
+          </span>
         </ui.Button>
       </div>
     </api.components.Dialog>
@@ -148,16 +151,17 @@ function RuleRow({
   onChange(next: Rule): void;
   onRemove?: () => void;
 }): ReactElement {
-  const t = ui.tokens;
+  const tokens = ui.tokens;
+  const t = api.i18n.useT();
   const def = fieldDef(rule.field);
   const opDef = def?.ops.find((o) => o.op === rule.op);
 
   // A rule from a newer version of this extension: kept intact, matching nothing.
   if (!def || !opDef) {
     return (
-      <div className={CLASS.ruleRow} style={{ color: t.textMuted }}>
+      <div className={CLASS.ruleRow} style={{ color: tokens.textMuted }}>
         <span style={{ flex: 1 }}>
-          Unsupported rule ({rule.field} {rule.op}) — kept, but matches nothing here.
+          {t("Unsupported rule ({field} {op}) — kept, but matches nothing here.", { field: rule.field, op: rule.op })}
         </span>
         {onRemove && <RemoveButton onRemove={onRemove} />}
       </div>
@@ -190,8 +194,8 @@ function RuleRow({
           <ui.Select
             value={current}
             onChange={(v) => onChange({ ...rule, [key]: v })}
-            options={def.options}
-            ariaLabel={`${def.label} value`}
+            options={def.options.map((o) => ({ value: o.value, label: t(o.label) }))}
+            ariaLabel={t("{field} value", { field: t(def.label) })}
           />
         </div>
       );
@@ -202,9 +206,9 @@ function RuleRow({
         <ui.TextInput
           value={current}
           onChange={(v) => onChange({ ...rule, [key]: v })}
-          placeholder={hint.placeholder}
-          title={hint.title}
-          aria-label={`${def.label} value`}
+          placeholder={t(hint.placeholder)}
+          title={hint.title && t(hint.title)}
+          aria-label={t("{field} value", { field: t(def.label) })}
         />
       </div>
     );
@@ -216,23 +220,23 @@ function RuleRow({
         <ui.Select
           value={rule.field}
           onChange={changeField}
-          options={FIELD_DEFS.map((d) => ({ value: d.field, label: d.label }))}
-          ariaLabel="Rule field"
+          options={FIELD_DEFS.map((d) => ({ value: d.field, label: t(d.label) }))}
+          ariaLabel={t("Rule field")}
         />
       </div>
       <div className={CLASS.ruleOp}>
         <ui.Select
           value={rule.op}
           onChange={changeOp}
-          options={def.ops.map((o) => ({ value: o.op, label: o.label }))}
-          ariaLabel="Rule operator"
+          options={def.ops.map((o) => ({ value: o.op, label: t(o.label) }))}
+          ariaLabel={t("Rule operator")}
         />
       </div>
       <div className={CLASS.ruleValues}>
         {opDef.values >= 1 && valueSlot(1)}
         {opDef.values === 2 && (
           <>
-            <span style={{ color: t.textMuted }}>and</span>
+            <span style={{ color: tokens.textMuted }}>{t("and")}</span>
             {valueSlot(2)}
           </>
         )}
@@ -243,13 +247,14 @@ function RuleRow({
 }
 
 function RemoveButton({ onRemove }: { onRemove(): void }): ReactElement {
+  const t = api.i18n.useT();
   return (
     <ui.Button
       variant="ghost"
       size="sm"
       className={CLASS.actionDanger}
-      title="Remove rule"
-      aria-label="Remove rule"
+      title={t("Remove rule")}
+      aria-label={t("Remove rule")}
       onClick={onRemove}
     >
       ×

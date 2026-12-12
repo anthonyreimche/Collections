@@ -1,0 +1,10 @@
+{
+  "Add {count} photos to collection": {
+    "one": "Add {count} photo to collection",
+    "other": "Add {count} photos to collection"
+  },
+  "Matches {matched} of {count} photos": {
+    "one": "Matches {matched} of {count} photo",
+    "other": "Matches {matched} of {count} photos"
+  }
+}
