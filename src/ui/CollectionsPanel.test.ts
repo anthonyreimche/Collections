@@ -158,6 +158,7 @@ const fakeApi = {
   registerGridMenuItem: () => {},
   registerKeybinding: () => {},
   registerCatalogHooks: () => {},
+  commands: { register: () => {} },
 };
 
 const { activate } = await import("../index.tsx");

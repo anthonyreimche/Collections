@@ -13,6 +13,7 @@ import {
   addMembers,
   createCollection,
   duplicateCollection,
+  findByName,
   nameProblem,
   removeCollection,
   removeMembers,
@@ -479,6 +480,32 @@ export function addPhotosTo(collectionId: string, photoIds: string[]): void {
     persist();
     bump();
   }
+}
+
+export type AddToNamedResult =
+  | { ok: true; name: string; added: number; created: boolean }
+  | { ok: false; reason: string };
+
+/** Puts photos in the regular collection called `name` (names go by
+ *  nameProblem's rule, so case aside), made if there is none, for a caller that
+ *  has a name rather than a row. It says nothing: the caller reports it. */
+export function addToNamed(name: string, photoIds: string[]): AddToNamedResult {
+  const { collections } = cs.getState();
+  const wanted = name.trim();
+  if (wanted === "") return { ok: false, reason: api.i18n.t("Name can't be empty") };
+  if (photoIds.length === 0) return { ok: false, reason: api.i18n.t("No photos to add. Select some in the Library, or open one in Develop.") };
+  const existing = findByName(collections, wanted);
+  if (existing?.kind === "smart") {
+    return { ok: false, reason: api.i18n.t("“{name}” is a smart collection: its rules pick its photos, so none can be added", { name: existing.name }) };
+  }
+  const target = existing ?? (createCollection(collections, "collection", wanted, crypto.randomUUID()) as Collection);
+  if (!existing) collections.push(target);
+  const added = addMembers(target, photoIds);
+  if (added > 0) {
+    persist();
+    bump();
+  }
+  return { ok: true, name: target.name, added, created: !existing };
 }
 
 /** Adding to a collection copies, but the drop effect has to be one the drag

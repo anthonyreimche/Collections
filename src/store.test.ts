@@ -4,6 +4,7 @@
 // Run: node --experimental-strip-types src/store.test.ts
 
 import assert from "node:assert";
+import { collectionsCommand } from "./command.ts";
 import { initRuntime } from "./runtime.ts";
 import {
   activePredicate,
@@ -617,6 +618,52 @@ await confirmDeleteAction(doomed);
 assert.equal(cs.getState().collections.some((c) => c.id === doomed), false, "confirming deletes it");
 await confirmDeleteAction("missing");
 assert.equal(confirmAsks.length, 2, "an unknown id asks nothing");
+
+// ── the collections command: photos into a named collection ──────────────────
+
+const runCommand = async (words: string[], ids: string[]) => {
+  const printed: string[] = [];
+  let result: unknown;
+  await collectionsCommand().run({
+    words,
+    photos: ids.map((id) => photo(id, 0)),
+    print: (line: string) => void printed.push(line),
+    result: (value: unknown) => {
+      result = value;
+    },
+  } as never);
+  return { printed, result };
+};
+const named = (name: string) => cs.getState().collections.find((c) => c.name === name);
+
+saveSmart(null, "Best", "all", [{ field: "rating", op: "atleast", value: "4" }]);
+const others = structuredClone(cs.getState().collections);
+const stateBefore = { activeId: cs.getState().activeId, targetId: cs.getState().targetId };
+notices.length = 0;
+
+assert.deepEqual((await runCommand(["add", "Iceland"], ["p1", "p2"])).result, { name: "Iceland", added: 2, created: true });
+assert.deepEqual((named("Iceland") as Collection).memberIds, ["p1", "p2"], "a missing collection is made");
+assert.equal(cs.getState().editingId, null, "without opening its name for typing");
+
+assert.deepEqual((await runCommand(["add", " iceland "], ["p2", "p3"])).result, { name: "Iceland", added: 1, created: false });
+assert.deepEqual((named("Iceland") as Collection).memberIds, ["p1", "p2", "p3"], "a photo already in isn't added again");
+assert.deepEqual((await runCommand(["add", "Iceland"], ["p1", "p2", "p3"])).result, { name: "Iceland", added: 0, created: false });
+
+await runCommand(["add", "North", "coast"], ["p1"]);
+assert.ok(named("North coast"), "a name typed without quotes keeps its words");
+
+await assert.rejects(runCommand(["add", "best"], ["p1"]), /“Best” is a smart collection/);
+await assert.rejects(runCommand(["add", "  "], ["p1"]), /Name can't be empty/);
+await assert.rejects(runCommand(["add", "Empty"], []), /No photos to add/);
+assert.equal(named("Empty"), undefined, "nothing is made without photos");
+assert.deepEqual((await runCommand([], ["p1"])).printed, collectionsCommand().usage, "no verb shows the usage");
+await assert.rejects(runCommand(["drop", "Iceland"], ["p1"]), /collections add/);
+
+assert.deepEqual(cs.getState().collections.slice(0, others.length), others, "every other collection is as it was, smart ones included");
+assert.deepEqual({ activeId: cs.getState().activeId, targetId: cs.getState().targetId }, stateBefore, "the grid and the target stay");
+assert.deepEqual(notices, [], "the console says it, not a notice");
+flushPersist();
+assert.deepEqual((settingsMap.get("data") as { collections: unknown[] }).collections, cs.getState().collections, "and it is saved");
 
 // ── cross-window adoption ────────────────────────────────────────────────────
 

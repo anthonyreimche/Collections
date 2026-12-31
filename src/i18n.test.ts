@@ -134,6 +134,7 @@ const fakeApi = {
   registerGridMenuItem: (c: MenuItem) => void registered.menus.push(c),
   registerKeybinding: (c: { label: string }) => void registered.keys.push(c),
   registerCatalogHooks: () => {},
+  commands: { register: () => {} },
   registerStylesheet: () => {},
   unregisterStylesheet: () => {},
 };

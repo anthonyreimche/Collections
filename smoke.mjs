@@ -93,6 +93,7 @@ const api = {
   registerGridFilter: (c) => (registered.filter = c),
   registerGridMenuItem: (c) => registered.menus.set(c.id, c),
   registerCatalogHooks: (c) => (registered.hooks = c),
+  commands: { register: (c) => (registered.command = c) },
   registerKeybinding: (c) => (registered.key = c),
   registerStylesheet: (c) => (registered.stylesheet = c),
   unregisterStylesheet: (id) => (registered.unstyled = id),

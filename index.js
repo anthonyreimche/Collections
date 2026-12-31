@@ -653,6 +653,10 @@ function copyRule(op) {
 //#endregion
 //#region src/model/collections.ts
 const nameKey = (name) => name.trim().toLowerCase();
+/** The collection called `name`, by the rule that keeps names unique. */
+function findByName(list, name, exceptId) {
+	return list.find((c) => c.id !== exceptId && nameKey(c.name) === nameKey(name));
+}
 /** "Base", else "Base 2", "Base 3", … until free (case-insensitive). */
 function uniqueName(list, base) {
 	const taken = new Set(list.map((c) => nameKey(c.name)));
@@ -683,7 +687,7 @@ function createCollection(list, kind, baseName, id) {
 function nameProblem(list, name, exceptId, t = english) {
 	const clean = name.trim();
 	if (clean === "") return t("Name can't be empty");
-	const clash = list.find((c) => c.id !== exceptId && nameKey(c.name) === nameKey(clean));
+	const clash = findByName(list, clean, exceptId);
 	return clash ? t("“{name}” already exists", { name: clash.name }) : null;
 }
 function renameCollection(list, id, name, t = english) {
@@ -1181,6 +1185,39 @@ function addPhotosTo(collectionId, photoIds) {
 		bump();
 	}
 }
+/** Puts photos in the regular collection called `name` (names go by
+*  nameProblem's rule, so case aside), made if there is none, for a caller that
+*  has a name rather than a row. It says nothing: the caller reports it. */
+function addToNamed(name, photoIds) {
+	const { collections } = cs.getState();
+	const wanted = name.trim();
+	if (wanted === "") return {
+		ok: false,
+		reason: api.i18n.t("Name can't be empty")
+	};
+	if (photoIds.length === 0) return {
+		ok: false,
+		reason: api.i18n.t("No photos to add. Select some in the Library, or open one in Develop.")
+	};
+	const existing = findByName(collections, wanted);
+	if (existing?.kind === "smart") return {
+		ok: false,
+		reason: api.i18n.t("“{name}” is a smart collection: its rules pick its photos, so none can be added", { name: existing.name })
+	};
+	const target = existing ?? createCollection(collections, "collection", wanted, crypto.randomUUID());
+	if (!existing) collections.push(target);
+	const added = addMembers(target, photoIds);
+	if (added > 0) {
+		persist();
+		bump();
+	}
+	return {
+		ok: true,
+		name: target.name,
+		added,
+		created: !existing
+	};
+}
 /** Adding to a collection copies, but the drop effect has to be one the drag
 *  allows or Chromium never sends the drop: the Library grid's drag allows
 *  only a move (it moves photos between folders). */
@@ -1304,6 +1341,41 @@ function toggleShowUnrelated() {
 	} catch (err) {
 		console.warn("[collections] failed to persist ui state:", err);
 	}
+}
+//#endregion
+//#region src/command.ts
+const USAGE = ["collections add \"<name>\""];
+function collectionsCommand() {
+	return {
+		name: "collections",
+		summary: "Put photos in a collection, made if there is none by that name",
+		usage: USAGE,
+		examples: ["collections add \"Iceland 2026\""],
+		subcommands: [{
+			name: "add",
+			summary: "Puts the photos in the collection named"
+		}],
+		async run(ctx) {
+			const [verb, ...words] = ctx.words;
+			if (verb === void 0) {
+				for (const line of USAGE) ctx.print(line);
+				return;
+			}
+			if (verb !== "add") throw new Error(`Unknown: ${verb}. Use ${USAGE[0]}`);
+			const outcome = addToNamed(words.join(" "), ctx.photos.map((p) => p.id));
+			if (!outcome.ok) throw new Error(outcome.reason);
+			const { name, added, created } = outcome;
+			ctx.print(added > 0 ? api.i18n.t("Added {count} to “{name}”", {
+				count: added,
+				name
+			}) : api.i18n.t("Already in “{name}”", { name }));
+			ctx.result({
+				name,
+				added,
+				created
+			});
+		}
+	};
 }
 //#endregion
 //#region src/ui/styles.ts
@@ -1968,6 +2040,7 @@ function activate(api) {
 		defaultCombo: "B",
 		handler: () => toggleTargetMembership(api.catalog.targetIds())
 	});
+	api.commands.register(collectionsCommand());
 	api.registerCatalogHooks({
 		id: `${ID}.hygiene`,
 		async onPhotoRemove({ photo }) {

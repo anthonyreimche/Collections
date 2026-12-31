@@ -1,6 +1,6 @@
 // Collections — entry point. Registers the Collections panel, the active-
 // collection grid filter, the Library context-menu actions, the B target-
-// collection shortcut, its preference, and removal hygiene.
+// collection shortcut, its preference, the console command, and removal hygiene.
 
 import { api as host, initRuntime } from "./runtime";
 import type { SafelightAPI } from "./safelight";
@@ -22,6 +22,7 @@ import {
   removePhotosFrom,
   toggleTargetMembership,
 } from "./store.ts";
+import { collectionsCommand } from "./command.ts";
 import { AddToDialog } from "./ui/AddToDialog.tsx";
 import { CollectionsPanel } from "./ui/CollectionsPanel.tsx";
 import { collectionsCss, STYLESHEET_ID } from "./ui/styles.ts";
@@ -106,6 +107,8 @@ export function activate(api: SafelightAPI): void {
     defaultCombo: "B",
     handler: () => toggleTargetMembership(api.catalog.targetIds()),
   });
+
+  api.commands.register(collectionsCommand());
 
   api.registerCatalogHooks({
     id: `${ID}.hygiene`,

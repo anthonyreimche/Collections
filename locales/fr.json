@@ -116,6 +116,8 @@
   "text": "texte",
   "Remove from “{name}”": "Retirer de « {name} »",
   "Already in “{name}”": "Déjà dans « {name} »",
+  "No photos to add. Select some in the Library, or open one in Develop.": "Aucune photo à ajouter. Sélectionnez-en dans la Bibliothèque ou ouvrez-en une dans Développement.",
+  "“{name}” is a smart collection: its rules pick its photos, so none can be added": "« {name} » est une collection dynamique : ses règles choisissent ses photos, on ne peut donc pas en ajouter",
   "“{name}” already exists": "« {name} » existe déjà",
   "Remove from “{name}” ({count})": "Retirer de « {name} » ({count})",
   "{reason}, so “{name}” kept its name": "{reason}, donc « {name} » garde son nom",

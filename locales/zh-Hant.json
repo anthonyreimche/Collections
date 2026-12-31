@@ -116,6 +116,8 @@
   "text": "文字",
   "Remove from “{name}”": "從「{name}」中移除",
   "Already in “{name}”": "已在「{name}」中",
+  "No photos to add. Select some in the Library, or open one in Develop.": "沒有可加入的相片。請在圖庫中選取相片，或在沖印中開啟一張。",
+  "“{name}” is a smart collection: its rules pick its photos, so none can be added": "「{name}」是智慧型收藏集：其中的相片由規則選出，因此無法加入相片",
   "“{name}” already exists": "「{name}」已存在",
   "Remove from “{name}” ({count})": "從「{name}」中移除（{count}）",
   "{reason}, so “{name}” kept its name": "{reason}，因此「{name}」保留原名",

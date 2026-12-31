@@ -23,6 +23,10 @@ Docked on the left side of the Library between Folders and Filters (View menu �
 - **Remove** — while browsing a collection, right-click ▸ *Remove from "‹name›"*; or untick it in the chooser.
 - Removing a photo from the catalogue removes it from every collection automatically.
 
+## From the console and other extensions
+
+From 1.2.0, `collections add "<name>"` in the **Terminal** extension's console puts the photos you're working on (the Library selection, or the photo open in Develop) in the collection of that name, made if there is none. Photos already in it aren't added twice, and a smart collection's name is refused, since its rules pick its photos. Another extension that works on photos, such as an importer, can run the same command through `api.commands.run`.
+
 ## Smart collections
 
 A smart collection is a saved query: photos match its rules live, nothing is stored per photo. The editor previews the match count as you type.

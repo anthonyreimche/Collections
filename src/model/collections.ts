@@ -7,6 +7,11 @@ import type { AnyCollection, Collection, CollectionKind, SmartCollection } from 
 
 const nameKey = (name: string) => name.trim().toLowerCase();
 
+/** The collection called `name`, by the rule that keeps names unique. */
+export function findByName(list: AnyCollection[], name: string, exceptId?: string): AnyCollection | undefined {
+  return list.find((c) => c.id !== exceptId && nameKey(c.name) === nameKey(name));
+}
+
 /** "Base", else "Base 2", "Base 3", … until free (case-insensitive). */
 export function uniqueName(list: AnyCollection[], base: string): string {
   const taken = new Set(list.map((c) => nameKey(c.name)));
@@ -37,7 +42,7 @@ export type RenameResult = { ok: true } | { ok: false; reason: string };
 export function nameProblem(list: AnyCollection[], name: string, exceptId?: string, t: Translate = english): string | null {
   const clean = name.trim();
   if (clean === "") return t("Name can't be empty");
-  const clash = list.find((c) => c.id !== exceptId && nameKey(c.name) === nameKey(clean));
+  const clash = findByName(list, clean, exceptId);
   return clash ? t("“{name}” already exists", { name: clash.name }) : null;
 }
 
