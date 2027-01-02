@@ -16,6 +16,8 @@ Docked on the left side of the Library between Folders and Filters (View menu �
 - **Drag and drop** — drag photos from the grid onto a collection row to add them.
 - **Other projects** — collections whose photos all belong to other project folders are hidden by default; the footer link reveals them.
 
+![Three dolphin photos are dragged to the collection By the sea, which shows them beside photos from other folders.](media/clip-drag.webp)
+
 ## Adding photos
 
 - **Right-click ▸ Add to collection…** opens a chooser with membership checkboxes for the selected photos (checked = all in, dash = some), plus an inline "New collection" row. Changes apply immediately. The chooser opens over the window, so it works whether the panel is open, collapsed or closed, and leaves the panel as it was.
